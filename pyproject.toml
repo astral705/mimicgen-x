@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mimicgen-x"
+version = "0.1.0"
+description = "Cross-embodiment and cross-view robot demonstration generation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "gdown",
+    "h5py",
+    "imageio",
+    "imageio-ffmpeg",
+    "lxml",
+    "mujoco==3.3.7",
+    "numpy==1.26.4",
+    "robosuite==1.5.2",
+    "scipy",
+    "tqdm",
+    "tyro",
+]
+
+[tool.setuptools.packages.find]
+include = ["mimicgen*"]
