@@ -29,6 +29,26 @@ python -m pip install -e .
 
 Cross-view HDF5 rendering additionally requires a robomimic installation compatible with the dataset format.
 
+## TCP Replay
+
+`replay_tcp_cross_embodiment.py` creates paired target-robot states without
+stepping contact physics. It requires a prepared MimicGen source dataset with
+`datagen_info/eef_pose`, `datagen_info/gripper_action`, and object poses. Map
+each source object pose to a target MuJoCo free joint explicitly:
+
+```bash
+python -m mimicgen.scripts.replay_tcp_cross_embodiment \
+  --source prepared_square.hdf5 \
+  --output sawyer_tcp_replay.hdf5 \
+  --robot Sawyer \
+  --gripper RethinkGripper \
+  --object-joint square_nut=SquareNut_joint0
+```
+
+The replay preserves the source TCP trajectory and object poses through
+warm-started damped least-squares IK. It is appropriate for paired visual or
+state datasets, not for validating target-robot contact dynamics.
+
 ## Validation
 
 The runtime was verified with `robosuite==1.5.2`, `mujoco==3.3.7`, and
