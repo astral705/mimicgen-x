@@ -29,6 +29,26 @@ python -m pip install -e .
 
 Cross-view HDF5 rendering additionally requires a robomimic installation compatible with the dataset format.
 
+### Headless GPU rendering and injected cameras
+
+For a GPU container, confirm EGL works before launching a long render. The
+container must expose the NVIDIA EGL / GLVND libraries (for Debian / Ubuntu,
+install `libegl1`, `libglvnd0`, and `libgl1` when they are absent), then run:
+
+```bash
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_GL=egl
+export MUJOCO_EGL_DEVICE_ID=0
+```
+
+When replaying a state HDF5 with added cameras, add the cameras to the MuJoCo
+XML *before* the robosuite environment creates its observation specification.
+Adding them only in a per-trajectory `model_file` is too late for Robomimic:
+environment construction fails with `No camera ... exists`. Use deterministic
+names (for example, `third_view_0` through `third_view_23`) in both places and
+run a one-trajectory check that verifies every RGB/depth key, shape, and camera
+matrix before starting the full dataset render.
+
 ## TCP Replay
 
 `replay_tcp_cross_embodiment.py` creates paired target-robot states without
