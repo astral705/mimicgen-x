@@ -11,6 +11,25 @@ except ImportError as e:
     print("WARNING: robosuite environment interfaces not imported...")
     print("Got error: {}".format(e))
 
+# monkeypatch: robosuite 1.5.2's shipped XArm7Gripper._important_geoms references stale
+# geom names ("finger1_pad_collision" / "finger2_pad_collision") that don't exist in the
+# compiled xarm7_gripper.xml model (actual pad geoms are named left/right_finger_pad_1/_2).
+# Since env._check_grasp() does exact string matching against real contact geom names,
+# the mismatch makes grasp detection silently return False forever, regardless of actual
+# contact - which breaks mimicgen's grasp-based subtask termination signal for XArm7.
+try:
+    from robosuite.models.grippers.xarm7_gripper import XArm7GripperBase
+
+    def _xarm7_important_geoms_fixed(self):
+        return {
+            "left_fingerpad": ["left_finger_pad_1", "left_finger_pad_2"],
+            "right_fingerpad": ["right_finger_pad_1", "right_finger_pad_2"],
+        }
+
+    XArm7GripperBase._important_geoms = property(_xarm7_important_geoms_fixed)
+except ImportError:
+    pass
+
 # import tasks to make sure they are added to robosuite task registry
 try:
     from mimicgen.envs.robosuite.threading import *
