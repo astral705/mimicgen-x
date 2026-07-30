@@ -338,6 +338,26 @@ def generate_dataset(
         data_generator._force_idx = 0
         print("[FIX-PLACEMENT] loaded {} source nut placements".format(len(_poses)))
 
+    # HACK (paired-retry): if MG_PAIRED_MAX_ATTEMPTS is set (requires MG_FIX_PLACEMENT=1), instead of
+    # cycling through forced source indices round-robin for @num_trials total attempts, resolve each
+    # source demo index in turn: retry the same forced index up to @paired_max_attempts times until it
+    # succeeds (or give up on it and move to the next index once the budget is exhausted).
+    paired_max_attempts = None
+    if _os.environ.get("MG_PAIRED_MAX_ATTEMPTS"):
+        assert getattr(data_generator, "_force_nut_poses", None), \
+            "MG_PAIRED_MAX_ATTEMPTS requires MG_FIX_PLACEMENT=1"
+        paired_max_attempts = int(_os.environ["MG_PAIRED_MAX_ATTEMPTS"])
+        print("[PAIRED-RETRY] will retry each of {} source demos up to {} times".format(
+            len(data_generator._force_nut_poses), paired_max_attempts))
+
+    # optional: restrict paired-retry to an explicit subset of source demo indices (e.g. to
+    # re-attempt just the ones that were unresolved in a prior run), instead of all of them
+    paired_indices_override = None
+    if _os.environ.get("MG_PAIRED_INDICES"):
+        assert paired_max_attempts is not None, "MG_PAIRED_INDICES requires MG_PAIRED_MAX_ATTEMPTS"
+        paired_indices_override = [int(x) for x in _os.environ["MG_PAIRED_INDICES"].split(",")]
+        print("[PAIRED-RETRY] restricting to explicit indices: {}".format(paired_indices_override))
+
     # we might write a video to show the data generation attempts
     video_writer = None
     if write_video:
@@ -355,39 +375,47 @@ def generate_dataset(
     # we will keep generating data until @num_trials successes (if @guarantee_success) else @num_trials attempts
     num_trials = mg_config.experiment.generation.num_trials
     guarantee_success = mg_config.experiment.generation.guarantee
+    unresolved_paired_inds = [] # only populated in paired-retry mode
 
-    while True:
+    def attempt_once():
+        """
+        Run a single data generation attempt (retrying silently on problematic rollout
+        exceptions, which don't count towards @num_attempts), do success/failure bookkeeping,
+        and return whether the attempt succeeded.
+        """
+        nonlocal num_success, num_failures, num_attempts, num_problematic
 
-        # generate trajectory
-        try:
-            generated_traj = data_generator.generate(
-                env=env,
-                env_interface=env_interface,
-                select_src_per_subtask=mg_config.experiment.generation.select_src_per_subtask,
-                transform_first_robot_pose=mg_config.experiment.generation.transform_first_robot_pose,
-                interpolate_from_last_target_pose=mg_config.experiment.generation.interpolate_from_last_target_pose,
-                render=render,
-                video_writer=video_writer,
-                video_skip=video_skip,
-                camera_names=render_image_names,
-                pause_subtask=pause_subtask,
-            )
-        except exceptions_to_except as e:
-            # problematic trajectory - do not have this count towards our total number of attempts, and re-try
-            print("")
-            print("*" * 50)
-            print("WARNING: got rollout exception {}".format(e))
-            print("*" * 50)
-            print("")
-            num_problematic += 1
-            continue
+        while True:
+            # generate trajectory
+            try:
+                generated_traj = data_generator.generate(
+                    env=env,
+                    env_interface=env_interface,
+                    select_src_per_subtask=mg_config.experiment.generation.select_src_per_subtask,
+                    transform_first_robot_pose=mg_config.experiment.generation.transform_first_robot_pose,
+                    interpolate_from_last_target_pose=mg_config.experiment.generation.interpolate_from_last_target_pose,
+                    render=render,
+                    video_writer=video_writer,
+                    video_skip=video_skip,
+                    camera_names=render_image_names,
+                    pause_subtask=pause_subtask,
+                )
+            except exceptions_to_except as e:
+                # problematic trajectory - do not have this count towards our total number of attempts, and re-try
+                print("")
+                print("*" * 50)
+                print("WARNING: got rollout exception {}".format(e))
+                print("*" * 50)
+                print("")
+                num_problematic += 1
+                continue
+            break
 
         # remember selection of source demos for each subtask
         selected_src_demo_inds_all.append(generated_traj["src_demo_inds"])
 
         # check if generated trajectory was successful
         success = bool(generated_traj["success"])
-
 
         if success:
             num_success += 1
@@ -412,7 +440,7 @@ def generate_dataset(
             # check if this failure should be kept
             if mg_config.experiment.generation.keep_failed and \
                 ((mg_config.experiment.max_num_failures is None) or (num_failures <= mg_config.experiment.max_num_failures)):
-                
+
                 # save failed trajectory in separate folder
                 MG_FileUtils.write_demo_to_hdf5(
                     folder=tmp_dataset_failed_folder_path,
@@ -457,10 +485,42 @@ def generate_dataset(
             ))
             MG_FileUtils.write_json(json_dic=summary_stats, json_path=json_file_path)
 
-        # termination condition is on enough successes if @guarantee_success or enough attempts otherwise
-        check_val = num_success if guarantee_success else num_attempts
-        if check_val >= num_trials:
-            break
+        return success
+
+    if paired_max_attempts is not None:
+        # paired-retry mode: resolve each forced source demo index in turn -- retry the same
+        # index (same object placement + same forced source demo for the whole episode) up to
+        # @paired_max_attempts times until it succeeds, then move on to the next index. Bounded
+        # by construction (num_paired_demos * paired_max_attempts attempts, worst case), so no
+        # risk of an infinite loop even if some indices never succeed.
+        paired_indices = paired_indices_override if (paired_indices_override is not None) else \
+            list(range(min(num_trials, len(data_generator._force_nut_poses))))
+        num_paired_demos = len(paired_indices)
+        for idx in paired_indices:
+            demo_success = False
+            for attempt in range(paired_max_attempts):
+                # force this index right before the call, since data_generator.generate()
+                # auto-increments _force_idx internally after reading it
+                data_generator._force_idx = idx
+                if attempt_once():
+                    demo_success = True
+                    print("[PAIRED-RETRY] source demo {} succeeded on attempt {}/{}".format(
+                        idx, attempt + 1, paired_max_attempts))
+                    break
+            if not demo_success:
+                unresolved_paired_inds.append(idx)
+                print("[PAIRED-RETRY] WARNING: source demo {} did not succeed within {} attempts".format(
+                    idx, paired_max_attempts))
+        print("[PAIRED-RETRY] resolved {}/{} source demos ({} unresolved: {})".format(
+            num_paired_demos - len(unresolved_paired_inds), num_paired_demos,
+            len(unresolved_paired_inds), unresolved_paired_inds))
+    else:
+        while True:
+            attempt_once()
+            # termination condition is on enough successes if @guarantee_success or enough attempts otherwise
+            check_val = num_success if guarantee_success else num_attempts
+            if check_val >= num_trials:
+                break
 
     if write_video:
         video_writer.close()
@@ -546,6 +606,8 @@ def generate_dataset(
         start_time=start_time,
         ep_length_stats=ep_length_stats,
     )
+    if paired_max_attempts is not None:
+        final_important_stats["unresolved_paired_inds"] = unresolved_paired_inds
 
     # write stats to disk
     json_file_path = os.path.join(new_dataset_folder_path, "important_stats.json")
