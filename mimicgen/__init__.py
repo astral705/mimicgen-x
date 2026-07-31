@@ -150,6 +150,78 @@ try:
 except ImportError:
     pass
 
+# monkeypatch: empirically-validated orientation correction for Z1. Z1Gripper's `eef` body
+# carries a baked-in 90deg-about-(-Y) quat (0.707,0,-0.707,0 in z1_gripper.xml) relative to
+# Panda's near-identity eef convention, which naive world-frame pose replay doesn't account for.
+# Right-multiplying target_rot by this correction (tested in /tmp/test_z1_rot_correction.py -
+# "post" variant; pre/pre_inv/post_inv all performed the same or worse) drops mean orientation
+# tracking error from ~33deg to ~18deg and raises grasp_signal hit rate from ~33% to up to 67%
+# (10/15) across generation sweeps. Gated to Z1 only; toggle off via MG_Z1_ORIENT_CORRECTION=0.
+try:
+    from mimicgen.env_interfaces.robosuite import RobosuiteInterface
+    import os as _os_z1rot
+    import numpy as _np_z1rot
+    import robosuite.utils.transform_utils as _T_z1rot
+    import mimicgen.utils.pose_utils as _PoseUtils_z1rot
+
+    if _os_z1rot.environ.get("MG_Z1_ORIENT_CORRECTION", "1") != "0":
+        _Z1_R_CORR = _T_z1rot.quat2mat(
+            _T_z1rot.axisangle2quat(_np_z1rot.array([0.0, -1.0, 0.0]) * (_np_z1rot.pi / 2))
+        )
+        _orig_target_pose_to_action_z1 = RobosuiteInterface.target_pose_to_action
+
+        def _target_pose_to_action_z1_corrected(self, target_pose, relative=True):
+            robot_name = getattr(self.env.robots[0], "name", None)
+            if robot_name == "Z1":
+                target_pos, target_rot = _PoseUtils_z1rot.unmake_pose(target_pose)
+                target_rot = target_rot.dot(_Z1_R_CORR)
+                target_pose = _PoseUtils_z1rot.make_pose(target_pos, target_rot)
+            return _orig_target_pose_to_action_z1(self, target_pose, relative=relative)
+
+        RobosuiteInterface.target_pose_to_action = _target_pose_to_action_z1_corrected
+except ImportError:
+    pass
+
+# monkeypatch: parametrize Z1Gripper's collision-geom contact physics (friction/condim/solref/
+# solimp) via env vars, to test whether higher friction or additional contact dimensions (adding
+# torsional+rolling friction, not just sliding) let the single-rotating-hook mechanism hold the
+# nut securely. Diagnostic finding: grasp contact reaches up to 67% (grasp_signal fires) but the
+# object never travels with the eef afterward ("grasp is not load-bearing" - see
+# z1_vx300s_cross_embodiment_status memory). Stock z1_gripper.xml sets no friction/condim/solref/
+# solimp override on stator_col/mover_col at all, so MuJoCo defaults apply (friction
+# "1 0.005 0.0001", condim 3 - sliding friction only, no torsional/rolling resistance that would
+# help a hook-shaped gripper resist the nut twisting/slipping out). No-op unless the relevant env
+# var is set, so it doesn't affect any other robot/run.
+try:
+    from robosuite_models.robots.grippers.z1_gripper import Z1Gripper
+    import os as _os_z1grip
+
+    _Z1_GRIPPER_FRICTION = _os_z1grip.environ.get("MG_Z1_GRIPPER_FRICTION")
+    _Z1_GRIPPER_CONDIM = _os_z1grip.environ.get("MG_Z1_GRIPPER_CONDIM")
+    _Z1_GRIPPER_SOLREF = _os_z1grip.environ.get("MG_Z1_GRIPPER_SOLREF")
+    _Z1_GRIPPER_SOLIMP = _os_z1grip.environ.get("MG_Z1_GRIPPER_SOLIMP")
+
+    if any(v is not None for v in (_Z1_GRIPPER_FRICTION, _Z1_GRIPPER_CONDIM, _Z1_GRIPPER_SOLREF, _Z1_GRIPPER_SOLIMP)):
+        _z1_gripper_orig_init = Z1Gripper.__init__
+
+        def _z1_gripper_init_with_physics(self, idn=0):
+            _z1_gripper_orig_init(self, idn=idn)
+            for geom in self.root.iter("geom"):
+                name = geom.get("name") or ""
+                if name.endswith("stator_col") or name.endswith("mover_col"):
+                    if _Z1_GRIPPER_FRICTION is not None:
+                        geom.set("friction", _Z1_GRIPPER_FRICTION)
+                    if _Z1_GRIPPER_CONDIM is not None:
+                        geom.set("condim", _Z1_GRIPPER_CONDIM)
+                    if _Z1_GRIPPER_SOLREF is not None:
+                        geom.set("solref", _Z1_GRIPPER_SOLREF)
+                    if _Z1_GRIPPER_SOLIMP is not None:
+                        geom.set("solimp", _Z1_GRIPPER_SOLIMP)
+
+        Z1Gripper.__init__ = _z1_gripper_init_with_physics
+except ImportError:
+    pass
+
 # import tasks to make sure they are added to robosuite task registry
 try:
     from mimicgen.envs.robosuite.threading import *
