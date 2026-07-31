@@ -11,6 +11,67 @@ except ImportError as e:
     print("WARNING: robosuite environment interfaces not imported...")
     print("Got error: {}".format(e))
 
+# robosuite_models registers extra robots (e.g. Z1, VX300S) and their grippers (Z1Gripper,
+# AlohaGripper) into robosuite's ALL_ROBOTS/ALL_GRIPPERS registries as an import side effect.
+# robosuite itself already tries this import internally, but we import it explicitly here too
+# so a missing install fails loudly (via the robot/gripper allowlist assert in
+# mimicgen/utils/robomimic_utils.py:create_env) instead of silently falling back to fewer
+# available robots.
+try:
+    import robosuite_models
+except ImportError as e:
+    print("WARNING: robosuite_models not imported (Z1/VX300S robots unavailable)...")
+    print("Got error: {}".format(e))
+
+# monkeypatch: Z1's "table" base_xpos_offset formula is copy-pasted from Panda's
+# (-0.16 - table_length/2), placing Z1's base exactly as far from the table as Panda's. Z1's
+# arm is much shorter than Panda's, so replayed Panda-source eef target poses (esp. positions
+# near the far/inner edge of the workspace, e.g. above the peg) put the target near or beyond
+# Z1's max reach - the OSC controller saturates a joint against its hard limit trying to get
+# closer (verified: joint index 3 pinned to within 0.002 rad of its 1.571 rad upper limit) and
+# a persistent ~6cm steady-state tracking error results, regardless of playback speed
+# (playback_stretch does not help - confirms this is a reachability limit, not a rate/lag
+# issue). Moving the base 0.25m closer to the table (verified via closed-loop probe: tracking
+# error to the previously-worst-case target position drops from ~6cm steady-state to <0.5mm,
+# with all joints comfortably inside their ranges) resolves this without affecting any other
+# robot's placement.
+try:
+    from robosuite_models.robots.manipulators.z1_robot import Z1
+    import os as _os_z1
+
+    _Z1_OFFSET = float(_os_z1.environ.get("MG_Z1_BASE_OFFSET", "0.25"))
+
+    def _z1_base_xpos_offset_closer(self):
+        return {
+            "bins": (-0.5, -0.1, 0),
+            "empty": (-0.6, 0, 0),
+            "table": lambda table_length: (-0.16 - table_length / 2 + _Z1_OFFSET, 0, 0),
+        }
+
+    Z1.base_xpos_offset = property(_z1_base_xpos_offset_closer)
+except ImportError:
+    pass
+
+# monkeypatch: same root cause and fix as Z1 above (VX300S also shares Panda's "table" base
+# distance formula, verified via qpos-vs-jnt_range inspection that joints 1 and 4 saturate near
+# their limits during cross-embodiment replay). See Z1 comment above for full rationale.
+try:
+    from robosuite_models.robots.manipulators.vx300s_robot import VX300S
+    import os as _os_vx300s
+
+    _VX300S_OFFSET = float(_os_vx300s.environ.get("MG_VX300S_BASE_OFFSET", "0.25"))
+
+    def _vx300s_base_xpos_offset_closer(self):
+        return {
+            "bins": (-0.5, -0.1, 0),
+            "empty": (-0.29, 0, 0),
+            "table": lambda table_length: (-0.22 - table_length / 2 + _VX300S_OFFSET, 0, 0),
+        }
+
+    VX300S.base_xpos_offset = property(_vx300s_base_xpos_offset_closer)
+except ImportError:
+    pass
+
 # monkeypatch: robosuite 1.5.2's shipped XArm7Gripper._important_geoms references stale
 # geom names ("finger1_pad_collision" / "finger2_pad_collision") that don't exist in the
 # compiled xarm7_gripper.xml model (actual pad geoms are named left/right_finger_pad_1/_2).
@@ -65,6 +126,29 @@ except ImportError:
 # actuators make the fingers snap shut faster, which knocks the object out of position before
 # both sides achieve simultaneous contact, rather than securing it. So the bottleneck is not
 # finger force - reverted to stock values. See jaco_kinova3_cross_embodiment_status.md.
+
+# monkeypatch: robosuite_models' Z1Gripper.format_action is a naive identity pass-through
+# (`return action`) straight into SimpleGripController, which affine-maps the raw [-1,1] action
+# to the actuator's real ctrlrange [-1.57, 0] via `bias + weight*action` where bias=-0.785,
+# weight=0.785. Since qpos=0 (the ctrlrange's upper/"0" end) is the OPEN pose (per init_qpos) and
+# qpos=-1.57 is CLOSED, this maps action=+1 -> ctrl=0 (OPEN) and action=-1 -> ctrl=-1.57 (CLOSED)
+# - backwards from the -1=>open/+1=>closed convention every other gripper (and the replayed Panda
+# source demo actions) uses. Verified directly: sending a "close" (+1) action for 30 steps leaves
+# qpos ~0 (still open); sending "open" (-1) drives qpos to -1.57 (fully closed). This is the same
+# bug category as the JacoThreeFingerGripper fix above (inverted action sign), and fully explains
+# why grasp contact was transient/non-load-bearing - the deliberate "close and hold" command was
+# actually opening the gripper.
+try:
+    from robosuite_models.robots.grippers.z1_gripper import Z1Gripper
+    import numpy as _np
+
+    def _z1_gripper_format_action_fixed(self, action):
+        assert len(action) == self.dof
+        return -_np.asarray(action)
+
+    Z1Gripper.format_action = _z1_gripper_format_action_fixed
+except ImportError:
+    pass
 
 # import tasks to make sure they are added to robosuite task registry
 try:
