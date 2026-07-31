@@ -30,6 +30,42 @@ try:
 except ImportError:
     pass
 
+# monkeypatch: robosuite 1.5.2's shipped JacoThreeFingerGripper.format_action has two bugs
+# relative to PandaGripper/XArm7Gripper/Robotiq85Gripper's convention (-1 => open, 1 => closed):
+# 1. Sign is inverted: it does `current_action -= speed * sign(action)` where every other
+#    gripper does `+=`. Verified directly (env.step with a "close" action of +1 for 20 steps
+#    drives the finger joints from qpos~0.75 down to qpos~0.001, which is the fully OPEN pose)
+#    - sending mimicgen's "close" action actually commands the Jaco gripper to open.
+# 2. speed is 0.01 vs. 0.2 for the other grippers (20x slower) - even with the sign fixed, a
+#    full open<->close sweep would take ~200 physics steps vs. ~10, far more than mimicgen's
+#    grasp dwell budget (subtask_term_offset_range, num_fixed_steps), so closing would never
+#    complete before the arm departs for the next subtask.
+# Together these fully explain the previously-observed symptom: fingers touch the object
+# transiently (e.g. during approach) but the deliberate "close" command open the gripper
+# instead, so the object never gets picked up.
+try:
+    from robosuite.models.grippers.jaco_three_finger_gripper import JacoThreeFingerGripper
+    import numpy as _np
+
+    def _jaco_format_action_fixed(self, action):
+        assert len(action) == self.dof
+        self.current_action = _np.clip(self.current_action + self.speed * _np.sign(action), -1.0, 1.0)
+        return self.current_action * _np.array([1, 1, 1])
+
+    JacoThreeFingerGripper.format_action = _jaco_format_action_fixed
+    JacoThreeFingerGripper.speed = property(lambda self: 0.2)
+except ImportError:
+    pass
+
+# NOTE: tried boosting JacoThreeFingerGripper's finger actuator grip force (kp 20->200/60,
+# forcerange +-0.3N -> +-3.0N/1.0N) to see if the real Kinova finger force (far weaker than
+# Panda's) was why contact (grasp_signal ~90% with playback_stretch=3) wasn't converting to
+# task success. Result: it made things WORSE, not better - grasp_signal dropped to 20% (10x
+# boost) / 70% (3x boost), and success_rate stayed 0/30 at every force level tested. Stronger
+# actuators make the fingers snap shut faster, which knocks the object out of position before
+# both sides achieve simultaneous contact, rather than securing it. So the bottleneck is not
+# finger force - reverted to stock values. See jaco_kinova3_cross_embodiment_status.md.
+
 # import tasks to make sure they are added to robosuite task registry
 try:
     from mimicgen.envs.robosuite.threading import *
