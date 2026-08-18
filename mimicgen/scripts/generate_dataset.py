@@ -95,6 +95,7 @@ def generate_dataset(
     render=False,
     video_path=None,
     video_skip=5,
+    video_path_per_trial=False,
     render_image_names=None,
     pause_subtask=False,
 ):
@@ -114,7 +115,11 @@ def generate_dataset(
 
         video_skip (int): skip every nth frame when writing video
 
-        render_image_names (list of str or None): if provided, specify camera names to 
+        video_path_per_trial (bool): if True (and @video_path provided), write one video file
+            per trial (named by attempt number, derived from @video_path) instead of
+            concatenating every attempt into a single video file
+
+        render_image_names (list of str or None): if provided, specify camera names to
             use during on-screen / off-screen rendering to override defaults
 
         pause_subtask (bool): if True, pause after every subtask during generation, for
@@ -229,7 +234,7 @@ def generate_dataset(
     
     # GRIP PHYSICS OVERRIDE precondition: model mutations only persist across resets with
     # hard_reset=False (hard reset rebuilds the model from XML and wipes them).
-    if os.environ.get("MG_GRIP_FORCE_SCALE") or os.environ.get("MG_GRIP_FRICTION_SCALE"):
+    if os.environ.get("MG_GRIP_FORCE_SCALE") or os.environ.get("MG_GRIP_FRICTION_SCALE") or os.environ.get("MG_GRIP_ACTUATOR_KP"):
         env_meta["env_kwargs"]["hard_reset"] = False
 
     # simulation environment
@@ -278,6 +283,23 @@ def generate_dataset(
                     _sim.model.geom_condim[_i] = 6
                 _ng += 1
         print("[GRIP-PHYS] force x{} on {} actuators, friction x{} torsion x{} on {} geoms".format(_fs, _nf, _rs, _ts, _ng))
+
+    # GRIP ACTUATOR KP OVERRIDE (MG_GRIP_ACTUATOR_KP): sets the gripper's own position-actuator
+    # kp directly -- separate from the arm's OSC kp (mg_config controller_configs.kp). Robotiq85/
+    # 140 ship with kp=20 vs Panda's 1000; neither extreme tracked well in a kp sweep on Panda-arm
+    # + Robotiq-gripper verbatim replay (see diagnostics/ kp sweep) -- kp~100 was the sweet spot.
+    # NOTE: not recorded in env_args -- replay/eval envs must set the same env var.
+    if os.environ.get("MG_GRIP_ACTUATOR_KP"):
+        _gkp = float(os.environ.get("MG_GRIP_ACTUATOR_KP"))
+        _sim = env.env.sim
+        _nk = 0
+        for _i in range(_sim.model.nu):
+            if 'gripper' in _sim.model.actuator_id2name(_i):
+                _sim.model.actuator_gainprm[_i, 0] = _gkp
+                _sim.model.actuator_biasprm[_i, 1] = -_gkp
+                _nk += 1
+        print("[GRIP-KP] set kp={} on {} gripper actuators".format(_gkp, _nk))
+
     print("\n==== Using environment with the following metadata ====")
     print(json.dumps(env.serialize(), indent=4))
     print("")
@@ -358,9 +380,12 @@ def generate_dataset(
         paired_indices_override = [int(x) for x in _os.environ["MG_PAIRED_INDICES"].split(",")]
         print("[PAIRED-RETRY] restricting to explicit indices: {}".format(paired_indices_override))
 
-    # we might write a video to show the data generation attempts
+    # we might write a video to show the data generation attempts. If @video_path_per_trial, each
+    # trial gets its own video file (named by attempt number) instead of concatenating every
+    # attempt into a single video -- makes it possible to watch/compare individual attempts at
+    # their native (non-skipped) frame rate without them running together.
     video_writer = None
-    if write_video:
+    if write_video and not video_path_per_trial:
         video_writer = imageio.get_writer(video_path, fps=20)
 
     # data generation statistics
@@ -383,9 +408,19 @@ def generate_dataset(
         exceptions, which don't count towards @num_attempts), do success/failure bookkeeping,
         and return whether the attempt succeeded.
         """
-        nonlocal num_success, num_failures, num_attempts, num_problematic
+        nonlocal num_success, num_failures, num_attempts, num_problematic, video_writer
 
         while True:
+            # if writing one video file per trial, open a fresh writer for this attempt (named
+            # by attempt number) instead of reusing a single writer shared across every attempt.
+            # Each retry after a problematic-rollout exception reuses the same attempt number
+            # (num_attempts has not been incremented yet), so a retry's video overwrites the
+            # discarded attempt's.
+            if write_video and video_path_per_trial:
+                _video_base, _video_ext = os.path.splitext(video_path)
+                _trial_video_path = "{}_trial{:03d}{}".format(_video_base, num_attempts + 1, _video_ext)
+                video_writer = imageio.get_writer(_trial_video_path, fps=20)
+
             # generate trajectory
             try:
                 generated_traj = data_generator.generate(
@@ -408,8 +443,13 @@ def generate_dataset(
                 print("*" * 50)
                 print("")
                 num_problematic += 1
+                if write_video and video_path_per_trial:
+                    video_writer.close()
                 continue
             break
+
+        if write_video and video_path_per_trial:
+            video_writer.close()
 
         # remember selection of source demos for each subtask
         selected_src_demo_inds_all.append(generated_traj["src_demo_inds"])
@@ -522,7 +562,7 @@ def generate_dataset(
             if check_val >= num_trials:
                 break
 
-    if write_video:
+    if write_video and not video_path_per_trial:
         video_writer.close()
 
     # merge all new created files
@@ -679,6 +719,7 @@ def main(args):
             render=args.render,
             video_path=args.video_path,
             video_skip=args.video_skip,
+            video_path_per_trial=args.video_path_per_trial,
             render_image_names=args.render_image_names,
             pause_subtask=args.pause_subtask,
         )
@@ -725,6 +766,12 @@ if __name__ == "__main__":
         type=int,
         default=5,
         help="skip every nth frame when writing video",
+    )
+    parser.add_argument(
+        "--video_path_per_trial",
+        action='store_true',
+        help="write one video file per trial (named by attempt number, derived from --video_path) "
+             "instead of concatenating every attempt into a single video file",
     )
     parser.add_argument(
         "--render_image_names",

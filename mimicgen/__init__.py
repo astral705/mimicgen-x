@@ -4,6 +4,14 @@
 
 __version__ = "1.0.1"
 
+# registers calibrated gripper variants (e.g. CalibratedRobotiq85Gripper) with robosuite's
+# gripper_factory as a side effect of import
+try:
+    import mimicgen.models.robosuite
+except ImportError as e:
+    print("WARNING: mimicgen robosuite model extensions not imported...")
+    print("Got error: {}".format(e))
+
 # try to import all environment interfaces here
 try:
     from mimicgen.env_interfaces.robosuite import *

@@ -1,0 +1,104 @@
+# Copyright (c) 2024 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+#
+# Licensed under the NVIDIA Source Code License [see LICENSE for details].
+"""
+Calibrated gripper variants for cross-embodiment action replay.
+
+Background: a gripper action of -1 ("open") / +1 ("close") is not a target position -- each
+gripper's format_action() integrates by `speed * np.sign(action)` every step, so holding any
+constant nonzero action for enough steps saturates the gripper to its OWN native fully-open or
+fully-closed extreme (there is no way to hold a stable intermediate width via a constant action
+value). Panda's native open width (finger-pad-to-finger-pad) is ~87mm; Robotiq85 (used on UR5e
+in this repo) natively opens to ~111mm and Robotiq140 (used on IIWA) to ~130mm. So replaying
+Panda's recorded gripper actions verbatim onto UR5e/IIWA does not reproduce Panda's real open
+width -- it reproduces each gripper's own, much wider, native open width instead.
+
+The classes below cap how far the "open" saturation point is allowed to go, so that the
+gripper's own native fully-open action ("-1", held) settles at ~Panda's open width instead of
+its native one, while still closing all the way down to its native fully-closed position ("+1",
+held) unchanged. This only rescales where "-1" saturates to; it does not change the underlying
+robosuite package or its XML/ctrlrange files.
+
+OPEN_CAP is the fraction of the native open(0)->closed(1) current_action path at which the
+"open" saturation point is pinned. It was found empirically (not analytically, since the
+Robotiq jaw is a nonlinear 4-bar linkage) by bisecting in simulation for the fraction whose
+steady-state fingerpad separation matches Panda's ~87mm -- see
+diagnostics/measure_gripper_open_width.py. Re-run that script if Panda's gripper geometry,
+the task's initialization_noise, or robosuite's gripper XML files ever change.
+"""
+import numpy as np
+
+from robosuite.models.grippers import GRIPPER_MAPPING
+from robosuite.models.grippers.robotiq_85_gripper import Robotiq85Gripper
+from robosuite.models.grippers.robotiq_140_gripper import Robotiq140Gripper
+
+
+class _CalibratedOpenGripperMixin:
+    """Caps the "open" (action=-1) saturation point of a rate-integrated gripper's
+    current_action to OPEN_CAP of the way toward "closed", instead of the native 0 (fully
+    open). Closing (action=+1) is left untouched -- it still saturates to the native fully
+    closed current_action.
+
+    Subclasses must define OPEN_CAP (float in [0, 1)) and NATIVE_OPEN_VEC / NATIVE_CLOSED_VEC
+    (the real current_action arrays observed at native saturation -- these encode each
+    gripper's own sign convention, e.g. Robotiq85 is shape (1,) uniform-sign, Robotiq140 is
+    shape (2,) mixed-sign, so they can't be assumed and must be measured).
+
+    current_action is a property, not a plain attribute: robosuite resets a gripper's openness
+    between episodes by directly assigning `gripper.current_action = np.zeros(gripper.dof)`
+    (GripperModel.__init__ and single_arm.py's reset path -- these are the ONLY two places
+    outside a gripper's own format_action that touch current_action anywhere in robosuite, so
+    this is safe to intercept). An earlier version of this class tracked openness in a plain
+    `self._closedness` attribute instead, which robosuite's reset never touched -- so openness
+    silently carried over from the end of one demo into the start of the next across an entire
+    eval loop (env is constructed once, reset() many times), which measurably hurt success rate
+    (a warmup phase with a fixed step budget doesn't get enough steps to re-open from
+    "still closed from the last demo"). Routing the reset assignment through this property is
+    what makes _closedness correctly go back to 0.0 (native open) every episode.
+    """
+
+    OPEN_CAP = None
+    NATIVE_OPEN_VEC = None
+    NATIVE_CLOSED_VEC = None
+
+    @property
+    def current_action(self):
+        calibrated_closedness = self.OPEN_CAP + self._closedness * (1.0 - self.OPEN_CAP)
+        return self.NATIVE_OPEN_VEC + calibrated_closedness * (
+            self.NATIVE_CLOSED_VEC - self.NATIVE_OPEN_VEC
+        )
+
+    @current_action.setter
+    def current_action(self, value):
+        # Any external assignment (construction, or robosuite's per-episode reset) means
+        # "start of episode" -- reset our internal progress tracker to native-open.
+        self._closedness = 0.0
+
+    def format_action(self, action):
+        assert len(action) == self.dof
+        self._closedness = np.clip(self._closedness + self.speed * np.sign(action), 0.0, 1.0)
+        return self.current_action
+
+
+class CalibratedRobotiq85Gripper(_CalibratedOpenGripperMixin, Robotiq85Gripper):
+    """Robotiq85 (UR5e's gripper in this repo), open-capped to match Panda's ~87mm open width."""
+
+    OPEN_CAP = 0.3008
+    NATIVE_OPEN_VEC = np.array([-1.0])
+    NATIVE_CLOSED_VEC = np.array([1.0])
+
+
+class CalibratedRobotiq140Gripper(_CalibratedOpenGripperMixin, Robotiq140Gripper):
+    """Robotiq140 (IIWA's gripper in this repo), open-capped to match Panda's ~87mm open width."""
+
+    OPEN_CAP = 0.3438
+    NATIVE_OPEN_VEC = np.array([-1.0, 1.0])
+    NATIVE_CLOSED_VEC = np.array([1.0, -1.0])
+
+
+# Register with robosuite's gripper_factory so gripper_types="CalibratedRobotiq85Gripper" /
+# "CalibratedRobotiq140Gripper" resolve, exactly like any built-in robosuite gripper name.
+# This mutates robosuite's in-memory registry dict at import time -- it does not touch any
+# robosuite package file on disk.
+GRIPPER_MAPPING["CalibratedRobotiq85Gripper"] = CalibratedRobotiq85Gripper
+GRIPPER_MAPPING["CalibratedRobotiq140Gripper"] = CalibratedRobotiq140Gripper
