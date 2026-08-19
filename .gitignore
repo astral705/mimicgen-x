@@ -155,3 +155,7 @@ mimicgen/scripts/convert_paired_abs.py
 mimicgen/scripts/gt_playback_abs.py
 mimicgen/scripts/paired_transfer.sh
 mimicgen/scripts/sitecustomize_dir/
+
+# local debug/sweep render outputs, downloaded wheels
+/outputs/
+*.whl

@@ -26,11 +26,18 @@ steady-state fingerpad separation matches Panda's ~87mm -- see
 diagnostics/measure_gripper_open_width.py. Re-run that script if Panda's gripper geometry,
 the task's initialization_noise, or robosuite's gripper XML files ever change.
 """
+import os
+
 import numpy as np
 
 from robosuite.models.grippers import GRIPPER_MAPPING
+from robosuite.models.grippers.gripper_model import GripperModel
 from robosuite.models.grippers.robotiq_85_gripper import Robotiq85Gripper
 from robosuite.models.grippers.robotiq_140_gripper import Robotiq140Gripper
+
+import mimicgen
+
+XML_ASSETS_BASE_PATH = os.path.join(mimicgen.__path__[0], "models/robosuite/assets")
 
 
 class _CalibratedOpenGripperMixin:
@@ -102,3 +109,55 @@ class CalibratedRobotiq140Gripper(_CalibratedOpenGripperMixin, Robotiq140Gripper
 # robosuite package file on disk.
 GRIPPER_MAPPING["CalibratedRobotiq85Gripper"] = CalibratedRobotiq85Gripper
 GRIPPER_MAPPING["CalibratedRobotiq140Gripper"] = CalibratedRobotiq140Gripper
+
+
+class YamGripper(GripperModel):
+    """1-DoF genuinely parallel-jaw gripper (i.e. two independent slide fingers, not a four-bar
+    linkage like Robotiq85/140 or XArm7Gripper), adapted from I2RT Robotics' YAM arm
+    (i2rt-robotics/i2rt, MIT license) -- see
+    mimicgen/models/robosuite/assets/grippers/yam/yam_gripper.xml for the source XML and
+    adaptation notes.
+
+    finger_joint1's range is 0 (closed) .. 0.039574 (open) -- the source hardware's own
+    convention (see the XML's header comment). finger_joint2 is not independently actuated; it
+    is slaved to finger_joint1 via an <equality> constraint in the XML (mirrored via opposite
+    joint axis direction), the same single-motor-plus-mirror design as Robotiq85Gripper.
+    """
+
+    def __init__(self, idn=0):
+        super().__init__(os.path.join(XML_ASSETS_BASE_PATH, "grippers/yam/yam_gripper.xml"), idn=idn)
+
+    def format_action(self, action):
+        """
+        Maps continuous action into the finger's real joint-position ctrl target.
+        -1 => open (toward 0.039574), 1 => closed (toward 0)
+
+        Args:
+            action (np.array): gripper-specific action
+
+        Raises:
+            AssertionError: [Invalid action dimension size]
+        """
+        assert len(action) == 1
+        self.current_action = np.clip(self.current_action - self.speed * np.sign(action), 0.0, 0.039574)
+        return self.current_action
+
+    @property
+    def init_qpos(self):
+        return np.array([0.039574])
+
+    @property
+    def speed(self):
+        return 0.01
+
+    @property
+    def _important_geoms(self):
+        return {
+            "left_finger": ["left_finger_collision"],
+            "right_finger": ["right_finger_collision"],
+            "left_fingerpad": ["left_finger_collision"],
+            "right_fingerpad": ["right_finger_collision"],
+        }
+
+
+GRIPPER_MAPPING["YamGripper"] = YamGripper

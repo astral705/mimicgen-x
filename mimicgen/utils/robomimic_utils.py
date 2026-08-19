@@ -84,7 +84,7 @@ def create_env(
     if gripper is not None:
         # for now, only support this argument for robosuite environments
         assert EnvUtils.is_robosuite_env(env_meta)
-        assert gripper in ["PandaGripper", "RethinkGripper", "Robotiq85Gripper", "Robotiq140Gripper", "XArm7Gripper", "JacoThreeFingerGripper", "Z1Gripper", "AlohaGripper"]
+        assert gripper in ["PandaGripper", "RethinkGripper", "Robotiq85Gripper", "Robotiq140Gripper", "XArm7Gripper", "JacoThreeFingerGripper", "Z1Gripper", "AlohaGripper", "YamGripper"]
         env_meta["env_kwargs"]["gripper_types"] = [gripper]
 
     # maybe update environment metadata with additional kwargs
