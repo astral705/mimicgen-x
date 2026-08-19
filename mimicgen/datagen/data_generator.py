@@ -254,6 +254,17 @@ class DataGenerator(object):
             _a0 = _be.sim.model.get_joint_qpos_addr('SquareNut_joint0')[0]
             _be.sim.data.qpos[_a0:_a0+7] = _p
             _be.sim.forward()
+
+        # let physics settle before snapshotting the initial state and object poses used for
+        # object-centric subtask retargeting. Objects placed by env.reset()'s randomization can
+        # still be a few cm above their final resting pose (e.g. dropped onto the table/peg),
+        # and take several physics steps to settle. Since @cur_object_pose is captured once per
+        # subtask and used to retarget the *entire* segment, capturing it before the object has
+        # settled biases every retargeted target pose in that segment by the (undetected) amount
+        # the object moves afterward, regardless of embodiment or tracking quality.
+        settle_action = np.zeros(env.action_dimension)
+        for _ in range(20):
+            env.step(settle_action)
         new_initial_state = env.get_state()
 
         # sample new subtask boundaries
@@ -341,7 +352,17 @@ class DataGenerator(object):
             else:
                 # skip transformation if no reference object is provided
                 transformed_eef_poses = src_eef_poses
-            
+
+            # optionally slow down replay of this subtask segment, to give embodiments with
+            # slower pose-tracking convergence more physical steps to catch up to each target
+            playback_stretch = self.task_spec[subtask_ind].get("playback_stretch", 1)
+            if playback_stretch > 1:
+                transformed_eef_poses, src_subtask_gripper_actions = PoseUtils.stretch_pose_trajectory(
+                    poses=transformed_eef_poses,
+                    gripper_actions=src_subtask_gripper_actions,
+                    stretch_factor=playback_stretch,
+                )
+
             # We will construct a WaypointTrajectory instance to keep track of robot control targets 
             # that will be executed and then execute it.
             traj_to_execute = WaypointTrajectory()
@@ -408,6 +429,31 @@ class DataGenerator(object):
 
             if pause_subtask:
                 input("Pausing after subtask {} execution. Press any key to continue...".format(subtask_ind))
+
+        # Let physics settle after the final subtask's replay ends (e.g. to let a released object
+        # finish falling into its final resting configuration on/around a target fixture), and
+        # re-check success over these extra steps. Success is only checked while actively stepping
+        # through waypoints (see WaypointTrajectory.execute) -- if the last waypoint releases an
+        # object while it is still mid-air, success would never be observed without this.
+        num_settle_steps = 20
+        if len(generated_actions) > 0 and (num_settle_steps > 0):
+            last_action = generated_actions[-1][-1].copy()
+            # zero out the arm pose command (hold current pose) but keep the last gripper command
+            hold_action = np.zeros_like(last_action)
+            hold_action[6:] = last_action[6:]
+            settle_states, settle_obs, settle_datagen_infos, settle_actions = [], [], [], []
+            for _ in range(num_settle_steps):
+                settle_states.append(env.get_state()["states"])
+                settle_obs.append(env.get_observation())
+                settle_datagen_infos.append(env_interface.get_datagen_info(action=hold_action))
+                env.step(hold_action)
+                settle_actions.append(hold_action)
+                generated_success = generated_success or bool(env.is_success()["task"])
+            generated_states += settle_states
+            generated_obs += settle_obs
+            generated_datagen_infos += settle_datagen_infos
+            generated_actions.append(np.array(settle_actions))
+            generated_src_demo_labels.append(selected_src_demo_ind * np.ones((num_settle_steps, 1), dtype=int))
 
         # merge numpy arrays
         if len(generated_actions) > 0:

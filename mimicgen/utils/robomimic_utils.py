@@ -79,17 +79,43 @@ def create_env(
     if robot is not None:
         # for now, only support this argument for robosuite environments
         assert EnvUtils.is_robosuite_env(env_meta)
-        assert robot in ["IIWA", "Sawyer", "UR5e", "Panda", "Jaco", "Kinova3"]
+        assert robot in ["IIWA", "Sawyer", "UR5e", "Panda", "Jaco", "Kinova3", "XArm7", "Z1", "VX300S"]
         env_meta["env_kwargs"]["robots"] = [robot]
     if gripper is not None:
         # for now, only support this argument for robosuite environments
         assert EnvUtils.is_robosuite_env(env_meta)
-        assert gripper in ["PandaGripper", "RethinkGripper", "Robotiq85Gripper", "Robotiq140Gripper"]
+        assert gripper in ["PandaGripper", "RethinkGripper", "Robotiq85Gripper", "Robotiq140Gripper", "XArm7Gripper", "JacoThreeFingerGripper", "Z1Gripper", "AlohaGripper", "YamGripper"]
         env_meta["env_kwargs"]["gripper_types"] = [gripper]
 
     # maybe update environment metadata with additional kwargs
     if env_meta_update_kwargs is not None:
         deep_update(env_meta, env_meta_update_kwargs)
+
+    if EnvUtils.is_robosuite_env(env_meta):
+        # MimicGen's waypoint execution (env_interfaces.robosuite.target_pose_to_action) always
+        # produces normalized delta-pose actions in the world frame, regardless of what action
+        # convention the source dataset's env_meta was recorded with (e.g. env_meta inherited from
+        # an absolute-action source dataset would otherwise configure the arm controller with
+        # input_type="absolute", causing robosuite to misinterpret these small delta values as
+        # literal absolute world-frame targets). Force every arm controller part to the delta/world
+        # convention that the data generation pipeline actually assumes.
+        body_parts = env_meta.get("env_kwargs", {}).get("controller_configs", {}).get("body_parts", {})
+        for part_config in body_parts.values():
+            if isinstance(part_config, dict) and ("input_type" in part_config):
+                part_config["input_type"] = "delta"
+                part_config["input_ref_frame"] = "world"
+
+    if robot == "XArm7":
+        # XArm7 is a 7-DOF redundant arm (task space is 6D), so replayed source-robot eef poses
+        # can drive the null-space-free redundant joint toward a joint limit (observed: arm stalls
+        # at a joint limit near closest approach to the object, well short of contact). Relaxing
+        # orientation stiffness relative to position gives the OSC controller's IK more slack to
+        # prioritize reaching the target position over exact orientation tracking.
+        right = env_meta["env_kwargs"]["controller_configs"]["body_parts"]["right"]
+        pos_kp = right.get("kp", 500)
+        if isinstance(pos_kp, list):
+            pos_kp = pos_kp[0]
+        right["kp"] = [pos_kp] * 3 + [pos_kp * 0.4] * 3
 
     if camera_names is None:
         camera_names = []
@@ -107,6 +133,18 @@ def create_env(
         use_image_obs=use_image_obs,
         use_depth_obs=use_depth_obs,
     )
+
+    if robot == "XArm7":
+        # Bias the OSC null-space rest posture to the middle of each joint's range, instead of
+        # leaving it at whatever configuration the arm happened to be built in (robosuite's
+        # default). This gives the controller's null-space secondary objective room to move the
+        # redundant 7th joint away from its limits without affecting the 6D end-effector task.
+        import numpy as np
+        raw_env = env.env if hasattr(env, "env") else env
+        arm = raw_env.robots[0]
+        joint_range = raw_env.sim.model.jnt_range[arm.joint_indexes]
+        mid_qpos = joint_range.mean(axis=1)
+        arm.part_controllers["right"].update_initial_joints(mid_qpos)
 
     return env
 
