@@ -13,6 +13,7 @@ import robosuite.utils.transform_utils as T
 import mimicgen.utils.pose_utils as PoseUtils
 from mimicgen.utils.robosuite_1_5 import get_arm_controller, get_eef_site_name
 from mimicgen.env_interfaces.base import MG_EnvInterface
+from mimicgen.env_interfaces.transform import transform_for_robot
 
 
 class RobosuiteInterface(MG_EnvInterface):
@@ -31,19 +32,44 @@ class RobosuiteInterface(MG_EnvInterface):
         """Get the EEF reference site name from robosuite 1.5.2."""
         return get_eef_site_name(self.env.robots[0])
 
-    def get_robot_eef_pose(self):
+    def _get_eef_transform(self):
+        """Constant grip_site -> eef (TCP) transform for this env's gripper.
+
+        Cached: the mounted gripper cannot change during an env's lifetime. Toggling
+        MG_TCP_ALIGN therefore only takes effect on a freshly constructed interface.
         """
-        Get current robot end effector pose. Should be the same frame as used by the robot end-effector controller.
+        if getattr(self, "_eef_transform", None) is None:
+            self._eef_transform = transform_for_robot(self.env.robots[0])
+        return self._eef_transform
+
+    def _get_raw_eef_pose(self):
+        """
+        Pose of the MuJoCo site the arm controller actually drives, with no TCP offset applied.
+        Everything that has to agree with the controller (delta actions) or with a threshold
+        that was tuned against the site (subtask termination distances) must use this, not
+        @get_robot_eef_pose.
 
         Returns:
-            pose (np.array): 4x4 eef pose matrix
+            pose (np.array): 4x4 grip_site pose matrix
         """
-
-        # OSC control frame is a MuJoCo site - just retrieve its current pose
         return self.get_object_pose(
             obj_name=self._get_eef_name(),
             obj_type="site",
         )
+
+    def get_robot_eef_pose(self):
+        """
+        Get current robot end effector pose. Should be the same frame as used by the robot end-effector controller.
+
+        This is the frame MimicGen does its object-centric geometry in. With TCP alignment
+        enabled it is the controller's site frame shifted by a constant per-gripper offset
+        along the approach axis, so that the same source demo places every embodiment's
+        fingertips in the same spot -- see mimicgen/env_interfaces/transform.py.
+
+        Returns:
+            pose (np.array): 4x4 eef pose matrix
+        """
+        return self._get_eef_transform().site_to_eef(self._get_raw_eef_pose())
 
     def target_pose_to_action(self, target_pose, relative=True):
         """
@@ -58,11 +84,17 @@ class RobosuiteInterface(MG_EnvInterface):
             action (np.array): action compatible with env.step (minus gripper actuation)
         """
 
+        # the controller commands the grip_site, so undo the TCP offset before differencing.
+        # note both the target and the current pose must be in the same (raw site) frame here:
+        # differencing TCP-frame poses instead would leave a residual (R_target - R_curr) . offset
+        # term whenever the current orientation has not converged yet.
+        target_pose = self._get_eef_transform().eef_to_site(target_pose)
+
         # target position and rotation
         target_pos, target_rot = PoseUtils.unmake_pose(target_pose)
 
         # current position and rotation
-        curr_pose = self.get_robot_eef_pose()
+        curr_pose = self._get_raw_eef_pose()
         curr_pos, curr_rot = PoseUtils.unmake_pose(curr_pose)
 
         # get maximum position and rotation action bounds
@@ -117,7 +149,7 @@ class RobosuiteInterface(MG_EnvInterface):
             delta_rotation = action[3:6] * max_drot
 
             # current position and rotation
-            curr_pose = self.get_robot_eef_pose()
+            curr_pose = self._get_raw_eef_pose()
             curr_pos, curr_rot = PoseUtils.unmake_pose(curr_pose)
 
             # get pose target
@@ -126,8 +158,10 @@ class RobosuiteInterface(MG_EnvInterface):
             delta_rot_mat = T.quat2mat(delta_quat)
             target_rot = delta_rot_mat.dot(curr_rot)
 
+        # actions are expressed in the controller's site frame; hand the caller an eef-frame
+        # pose so that this stays the exact inverse of @target_pose_to_action
         target_pose = PoseUtils.make_pose(target_pos, target_rot)
-        return target_pose
+        return self._get_eef_transform().site_to_eef(target_pose)
 
     def action_to_gripper_action(self, action):
         """
@@ -458,7 +492,9 @@ class MG_HammerCleanup(RobosuiteInterface):
         # first subtask is opening the drawer (motion relative to drawer)
         # check that drawer is open enough and end effector is far enough from drawer after opening it
         drawer_pos, _ = PoseUtils.unmake_pose(self.get_object_pose(obj_name="CabinetObject_drawer_link", obj_type="body"))
-        eef_pos, _ = PoseUtils.unmake_pose(self.get_robot_eef_pose())
+        # raw site on purpose: the 0.24 threshold below was tuned against it, and letting it
+        # drift with the per-gripper TCP offset would silently move the subtask boundary
+        eef_pos, _ = PoseUtils.unmake_pose(self._get_raw_eef_pose())
         eef_drawer_dist = np.linalg.norm(eef_pos - drawer_pos)
         signals["open"] = int(
             (self.env.sim.data.qpos[self.env.cabinet_qpos_addrs] < -0.10) and (eef_drawer_dist > 0.24)
@@ -507,7 +543,9 @@ class MG_MugCleanup(RobosuiteInterface):
         # first subtask is opening the drawer (motion relative to drawer)
         # check that drawer is open enough and end effector is far enough from drawer after opening it
         drawer_pos, _ = PoseUtils.unmake_pose(self.get_object_pose(obj_name="DrawerObject_drawer_link", obj_type="body"))
-        eef_pos, _ = PoseUtils.unmake_pose(self.get_robot_eef_pose())
+        # raw site on purpose: the 0.24 threshold below was tuned against it, and letting it
+        # drift with the per-gripper TCP offset would silently move the subtask boundary
+        eef_pos, _ = PoseUtils.unmake_pose(self._get_raw_eef_pose())
         eef_drawer_dist = np.linalg.norm(eef_pos - drawer_pos)
         signals["open"] = int(
             (self.env.sim.data.qpos[self.env.drawer_qpos_addr] < -0.10) and (eef_drawer_dist > 0.24)

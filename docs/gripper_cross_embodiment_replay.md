@@ -5,8 +5,10 @@ data generation. The screen is **open-loop replay of the Panda source demos' abs
 actions** on the target embodiment, scored by task success over 50 demos.
 
 - Task / source: `NutAssemblySquare`, `Panda_source_199.hdf5`, demos 0–49.
-- Harness: `mimicgen/scripts/replay_panda_actions.py` (new).
-- Geometry instrument: `mimicgen/scripts/measure_gripper_geometry.py` (new).
+- Harness: `mimicgen/scripts/replay_panda_actions.py`.
+- Geometry instrument: `mimicgen/scripts/measure_gripper_geometry.py`.
+- Fingertip (TCP) alignment: `mimicgen/env_interfaces/transform.py`, exercised here via
+  `--tcp-align` (§3).
 - Runtime: robosuite 1.5.2 / mujoco 3.3.7 / numpy 1.26.4, `.venv` in the repo root.
 
 Why this screen is meaningful: the source dataset's controller is `OSC_POSE` with
@@ -19,36 +21,44 @@ trajectory, and whether the gripper can hold the nut the way Panda's does.
 
 ## 1. Result (50 demos each)
 
-`stock` = the source's own controller config (OSC kp 150) and stock MuJoCo contact parameters.
-`tuned` = the per-row config in the last column. Full protocol in §2.
+Three columns, all under the same 50 source demos and the same harness:
 
-| Robot | Gripper | Parallel? | Stroke | Stock | **Tuned** | Tuned config |
-|---|---|---|---|---:|---:|---|
-| IIWA | PandaGripper | yes | 79 mm | 60% | **100%** | kp300 fr3 tor100 |
-| IIWA | **YamGripper** | yes | 79 mm | 6% | **100%** | kp500 fr5 tor100 gkp3000 |
-| IIWA | Robotiq85Gripper | no (4-bar) | 85 mm | 0% | **100%** | kp500 fr3 tor100 |
-| IIWA | **RobotiqHandEGripper** | yes | 50 mm | 6% | **98%** | kp300 fr3 tor100 |
-| IIWA | **WSG50Gripper** | yes | 110 mm | 6% | **96%** | kp300 fr3 tor100 |
-| IIWA | **OnRobotRG2Gripper** | yes* | 100 mm | 6% | **96%** | kp300 fr3 tor100 |
-| IIWA | Robotiq140Gripper | no (4-bar) | 140 mm | 24% | **92%** | kp500 fr3 tor100 cap0.34 |
-| UR5e | PandaGripper | yes | 79 mm | 76% | **100%** | kp300 fr3 tor100 |
-| UR5e | **YamGripper** | yes | 79 mm | 4% | **100%** | kp500 fr5 tor100 gkp3000 |
-| UR5e | **RobotiqHandEGripper** | yes | 50 mm | 4% | **100%** | kp500 fr3 tor100 |
-| UR5e | **OnRobotRG2Gripper** | yes* | 100 mm | 4% | **100%** | kp300 fr3 tor100 |
-| UR5e | Robotiq85Gripper | no (4-bar) | 85 mm | 0% | **100%** | kp300 fr3 tor100 |
-| UR5e | **WSG50Gripper** | yes | 110 mm | 8% | **96%** | kp300 fr3 tor100 cap0.28 |
-| UR5e | Robotiq140Gripper | no (4-bar) | 140 mm | 0% | **96%** | kp300 fr3 tor100 cap0.34 |
-| Panda | PandaGripper (reference) | yes | 79 mm | 100% | 98% | kp300 fr3 tor100 |
+- **stock** — the source's own controller config (OSC kp 150) and stock MuJoCo contact parameters.
+- **site** — best config found while aligning the *grip_site* (the earlier round). Needs
+  `--torsion-scale 100`, which also forces `condim=6` on the pads.
+- **tip** — best config found with **fingertip alignment** on (`--tcp-align`, §3). For every true
+  parallel jaw this is the *simplified* recipe `--osc-kp 500 --friction-scale 5 --hold-steps 20`
+  with **no torsion, no condim override, no open-cap**.
+
+| Robot | Gripper | Parallel? | Stroke | stock | site | **tip** | tip config |
+|---|---|---|---|---:|---:|---:|---|
+| IIWA | PandaGripper | yes | 79 mm | 60% | 100% | **100%** | kp500 fr5 |
+| IIWA | **YamGripper** | yes | 79 mm | 6% | 100% | **98%** | kp500 fr5 gkp3000 |
+| IIWA | **RobotiqHandEGripper** | yes | 50 mm | 6% | 98% | **100%** | kp500 fr5 |
+| IIWA | **WSG50Gripper** | yes | 110 mm | 6% | 96% | **100%** | kp500 fr5 |
+| IIWA | **OnRobotRG2Gripper** | yes* | 100 mm | 6% | 96% | **100%** | kp500 fr5 |
+| IIWA | Robotiq85Gripper | no (4-bar) | 99 mm | 0% | 100% | **100%** | kp300 fr3 tor100 cap0.30 |
+| IIWA | Robotiq140Gripper | no (4-bar) | 125 mm | 24% | 92% | **96%** | kp700 fr5 tor100 cap0.34 |
+| UR5e | PandaGripper | yes | 79 mm | 76% | 100% | **100%** | kp500 fr5 |
+| UR5e | **YamGripper** | yes | 79 mm | 4% | 100% | **100%** | kp500 fr5 gkp3000 |
+| UR5e | **RobotiqHandEGripper** | yes | 50 mm | 4% | 100% | **100%** | kp500 fr5 |
+| UR5e | **WSG50Gripper** | yes | 110 mm | 8% | 96% | **100%** | kp500 fr5 |
+| UR5e | **OnRobotRG2Gripper** | yes* | 100 mm | 4% | 100% | **100%** | kp500 fr5 |
+| UR5e | Robotiq85Gripper | no (4-bar) | 99 mm | 0% | 100% | **100%** | kp300 fr3 tor100 cap0.30 |
+| UR5e | Robotiq140Gripper | no (4-bar) | 125 mm | 0% | 96% | **98%** | kp500 fr3 tor100 cap0.34 |
+| Panda | PandaGripper (reference) | yes | 79 mm | 100% | 98% | 98% | kp500 fr5 |
 
 Bold = newly added or newly fixed in this branch. `yes*` = RG2 is modelled as an equivalent pure
-slider rather than its real 2-link parallelogram (see §3).
+slider rather than its real 2-link parallelogram (see §4).
 
-**Recommendation for data generation.** Any of YamGripper / RobotiqHandEGripper /
-OnRobotRG2Gripper on either arm; WSG50Gripper is one point behind. Hand-E and RG2 are the two
-that are genuinely common on both IIWA and UR5e in the real world; YamGripper is the one that
-matches the lab's own hardware. Robotiq85/140 also score well but are four-bar linkages, not
-parallel jaws — their jaw angle changes with opening, so a policy trained on them does not
-transfer to a true parallel gripper.
+**Recommendation for data generation.** With fingertip alignment on, every true parallel jaw —
+YamGripper, RobotiqHandEGripper, WSG50Gripper, OnRobotRG2Gripper — reaches 98–100% on both arms
+under the *same* simple recipe, so the choice can be made on hardware grounds rather than on
+transfer yield. Hand-E and RG2 are the two genuinely common on both IIWA and UR5e in the real
+world; YamGripper matches the lab's own hardware; WSG-50 is the classic IIWA gripper.
+Robotiq85/140 also score well but are four-bar linkages, not parallel jaws — their jaw angle
+changes with opening, they are the only grippers that still need the `condim=6` contact hack
+(§6), and a policy trained on them does not transfer to a true parallel gripper.
 
 ---
 
@@ -83,7 +93,8 @@ first thing to check when adding a gripper — it must be < 2 mm / 1°, and it i
 check, independent of any physics tuning.
 
 Diagnostics printed per demo: `align` (warmup residual), `track_err` (mean ‖eef − commanded‖
-over the episode), `lift` (max rise of the nut), `grasp` (steps with a detected grasp).
+over the episode), `lift` (max rise of the nut), `grasp` (steps with a detected grasp), `depth`
+(where the nut sits along the approach axis at first grasp — the quantity §3 equalises).
 `track_err` turned out to be the single best predictor of success: every combination that
 tracks at ~0.010 m succeeds ≥92%, every one that tracks at ~0.030 m sits near 50%.
 
@@ -97,7 +108,105 @@ is off-axis.
 
 ---
 
-## 3. Grippers added
+## 3. Fingertip (TCP) alignment
+
+`mimicgen/env_interfaces/transform.py` replaces "put the target's `grip_site` where the source's
+`grip_site` was" with "put the target's *fingertips* where the source's fingertips were". It does
+this with a constant per-gripper translation along the site's own approach axis, measured by
+`measure_gripper_geometry` as the site→open-jaw-contact-face distance relative to Panda's:
+
+| Gripper | site → open fingertip | TCP offset |
+|---|---:|---:|
+| PandaGripper (reference) | 4.4 mm | 0 |
+| Robotiq140Gripper | 2.7 mm | −1.66 mm |
+| Robotiq85Gripper | 6.3 mm | +1.87 mm |
+| RobotiqHandEGripper | 10.0 mm | +5.60 mm |
+| YamGripper | 11.0 mm | +6.60 mm |
+| WSG50Gripper | 16.0 mm | +11.60 mm |
+| OnRobotRG2Gripper | 17.0 mm | +12.60 mm |
+
+In the datagen path the transform is applied inside `RobosuiteInterface` (`get_robot_eef_pose`
+returns the shifted frame, `target_pose_to_action` undoes it before differencing). Open-loop
+replay does not go through that interface, so `replay_panda_actions.py --tcp-align` applies the
+same composition directly to the recorded action stream:
+`S_tgt = S_src · T_src · T_tgt⁻¹`, i.e. each commanded position shifts by
+`(delta_src − delta_tgt)` along its own approach axis. Panda's offset is 0, so
+`Panda→Panda` is bit-identical (verified: 98% either way).
+
+### 3.1 It does what it claims
+
+The harness reports `depth=`, the object's position along the approach axis at the first
+detected grasp. Converted to "how far behind the fingertip the nut sits", over the four true
+parallel jaws (Yam / Hand-E / WSG-50 / RG2):
+
+| | grip-site aligned | fingertip aligned |
+|---|---|---|
+| IIWA, per-gripper depth | −2.4, −2.5, −5.2, −3.7 mm | −4.2, −4.3, −4.5, −4.4 mm |
+| IIWA spread | **2.8 mm** | **0.3 mm** |
+| UR5e, per-gripper depth | −3.1, −3.1, −4.9, +1.0 mm | −3.4, −3.7, −3.9, −3.8 mm |
+| UR5e spread | **5.9 mm** | **0.5 mm** |
+
+A ~2.7 mm systematic residual against Panda's own −7.1 mm remains: the nut settles slightly
+shallower in every non-Panda jaw because Panda's pad is only 16 mm long along the approach axis
+against 20–34 mm for the others. A constant translation cannot capture that, and it is the same
+for all of them, so it does not affect transfer.
+
+### 3.2 Effect on success
+
+At the fully tuned operating point everything is already at ceiling, so the A/B is a wash
+(mean 98.1% site vs 98.4% tip over the 14 combinations). The effect resolves in a *sensitive*
+regime — `--osc-kp 300 --friction-scale 3 --hold-steps 20`, i.e. everything except the torsion
+hack:
+
+| Robot | Gripper | TCP offset | site | tip | Δ |
+|---|---|---:|---:|---:|---:|
+| IIWA | PandaGripper | 0 | 100% | 100% | 0 |
+| IIWA | RobotiqHandEGripper | 5.6 mm | 98% | 98% | 0 |
+| IIWA | YamGripper | 6.6 mm | 94% | 94% | 0 |
+| IIWA | WSG50Gripper | 11.6 mm | 62% | **96%** | **+34** |
+| IIWA | OnRobotRG2Gripper | 12.6 mm | 78% | **96%** | **+18** |
+| IIWA | Robotiq85Gripper (4-bar) | 1.9 mm | 48% | 56% | +8 |
+| IIWA | Robotiq140Gripper (4-bar) | −1.7 mm | 18% | 14% | −4 |
+| UR5e | PandaGripper | 0 | 100% | 100% | 0 |
+| UR5e | RobotiqHandEGripper | 5.6 mm | 98% | 100% | +2 |
+| UR5e | YamGripper | 6.6 mm | 96% | 94% | −2 |
+| UR5e | WSG50Gripper | 11.6 mm | 40% | **100%** | **+60** |
+| UR5e | OnRobotRG2Gripper | 12.6 mm | 52% | **98%** | **+46** |
+| UR5e | Robotiq85Gripper (4-bar) | 1.9 mm | 30% | 36% | +6 |
+| UR5e | Robotiq140Gripper (4-bar) | −1.7 mm | 16% | 8% | −8 |
+
+The gain tracks the offset magnitude, as it should: below ~7 mm it is inside the noise of this
+task's grasp tolerance, above ~10 mm it is worth 18–60 points. The two four-bar Robotiqs are the
+exception in both directions — their pads translate *and rotate* several millimetres as the jaw
+closes (measured: Robotiq140's closed-state grasp centre sits 8.4 mm off the tool axis), so a
+constant open-state offset is a poor model of where they actually grip, and for the 140 it is a
+small net loss.
+
+### 3.3 The practically important consequence
+
+Fingertip alignment lets the **`--torsion-scale 100` / `condim=6` hack be dropped entirely** for
+every true parallel jaw. That hack was the least physical part of the recipe. With alignment on,
+`--osc-kp 500 --friction-scale 5 --hold-steps 20` alone gives:
+
+| | IIWA | UR5e |
+|---|---:|---:|
+| PandaGripper | 100% | 100% |
+| YamGripper (+ `--grip-kp 3000`) | 98% | 100% |
+| RobotiqHandEGripper | 100% | 100% |
+| WSG50Gripper | 100% | 100% |
+| OnRobotRG2Gripper | 100% | 100% |
+
+Alignment alone is **not** sufficient, though: with no friction scaling at all
+(`--osc-kp 300 --hold-steps 20`) the same combinations sit at 14–76%. Sliding friction ×5 is
+still doing real work; what alignment removes is the need for *torsional* friction, which was
+compensating for the grasp landing at the wrong depth in the jaw.
+
+Both four-bar Robotiqs still need `--torsion-scale 100` and `--open-cap`: without them they drop
+to 26–68%.
+
+---
+
+## 4. Grippers added
 
 | Name | Source | License | Notes |
 |---|---|---|---|
@@ -132,7 +241,7 @@ the site, so `[0, 0, ~0]` means the commanded TCP sits exactly in the grasp):
 
 ---
 
-## 4. Model bugs found and fixed
+## 5. Model bugs found and fixed
 
 These are correctness fixes, not tuning. Each one was worth far more than any physics knob.
 
@@ -158,7 +267,7 @@ worth auditing before relying on the mimicgen-specific tasks under robosuite 1.5
 
 ---
 
-## 5. Tuning: what worked, what didn't
+## 6. Tuning: what worked, what didn't
 
 Ablation on 50 demos. `A` = stock, then knobs added one at a time; `full` = the tuned row.
 
@@ -171,7 +280,7 @@ Ablation on 50 demos. `A` = stock, then knobs added one at a time; `full` = the 
 | E `+ torsion-scale 100` | 54% | 4% | 16% | 46% |
 | **full (D and E together)** | **100%** | **76%** | **82%** | **88%** |
 
-¹ measured before the Yam pad was retargeted to the blade tip (§4 bug 3); both reach 100% after.
+¹ measured before the Yam pad was retargeted to the blade tip (§5 bug 3); both reach 100% after.
 
 ### Worked
 
@@ -187,13 +296,22 @@ Ablation on 50 demos. `A` = stock, then knobs added one at a time; `full` = the 
 - **`--hold-steps 20`.** Small on its own (+2–10) but it composes: the insert needs a moment to
   seat before `_check_success()` is read. Applied uniformly to every row in §1, including the
   Panda reference, so the comparison is fair.
-- **`--open-cap`** for jaws wider than Panda's, i.e. Robotiq140 (140 mm → cap 0.3438) and
+- **`--open-cap`** for jaws wider than Panda's, i.e. Robotiq140 (125 mm → cap 0.3438) and
   WSG-50 on UR5e (110 mm → cap 0.28). IIWA + Robotiq140: 76% → 92%. A gripper action is a *rate*
   command, not a width, so a held `-1` saturates at each gripper's own native opening; capping
   pins it at Panda's ~79 mm. Measured at runtime by driving `format_action` to both extremes, so
-  it needs no per-gripper sign convention.
+  it needs no per-gripper sign convention. **Superseded for parallel jaws:** with `--tcp-align`
+  on, WSG-50 (110 mm) and RG2 (100 mm) reach 100% *uncapped* on both arms. Still needed for the
+  two four-bar Robotiqs.
 - **Retargeting the Yam pad box to the blade tip** (x 0.031 → 0.040, pad 40×34 mm → 22×22 mm,
   matching Panda's compact contact patch): IIWA 88% → 100%, UR5e 92% → 100%.
+- **`--tcp-align` (fingertip alignment, §3).** Worth +18 to +60 points for grippers whose
+  site→fingertip distance is more than ~10 mm off Panda's, and — more usefully — it makes the
+  `--torsion-scale` / `condim=6` hack unnecessary for every true parallel jaw. Neutral for
+  grippers already within ~7 mm of Panda, mildly negative for Robotiq140.
+- **`--friction-scale 5` (rather than 3) once alignment is on.** The optimum moved: with the
+  torsion hack removed, ×5 beats ×3 by 2–4 points on the parallel jaws (IIWA + Hand-E 96% → 100%,
+  IIWA + RG2 96% → 100%).
 
 ### Neutral (kept out of the final configs)
 
@@ -220,23 +338,25 @@ Ablation on 50 demos. `A` = stock, then knobs added one at a time; `full` = the 
   tracking degradation was entirely bug 5.
 - **`--friction-scale` beyond ~5.** Peaks at 3–5, then falls. Panda + WSG-50 (n=50): ×3 50%,
   ×5 52%, ×8 36%. Panda + Yam (n=20): ×3 75%, ×5 55%, ×8 55%. Very high pad friction makes the
-  jaws grab the nut before both sides make contact and knock it out of position.
+  jaws grab the nut before both sides make contact and knock it out of position. (Robotiq140 is
+  the exception: ×8 is its best setting, 96%.)
 - **`--torsion-scale` magnitude.** 30 / 100 / 300 are within noise of each other, and
   `--condim 6` with no torsion scaling at all scores the same. What matters is *enabling*
-  torsional contact, not how much.
+  torsional contact, not how much. **Superseded for parallel jaws:** with `--tcp-align` on it is
+  not needed at all (§3.3). It is still required for the two four-bar Robotiqs.
 - **`--damping-ratio 2`** on the OSC: no change (Panda + Yam 55% either way, n=20). Dropped.
 - **`--force-scale` on top of an already-tuned config** can be actively destructive, not just
   neutral: Panda + WSG-50 drops from 50% to **6%** with `--force-scale 3`.
 
 ---
 
-## 6. Reproducing
+## 7. Reproducing
 
 ```bash
-# one config
+# one config (the recommended recipe: fingertip-aligned, no contact hacks)
 MUJOCO_GL=egl .venv/bin/python -m mimicgen.scripts.replay_panda_actions \
   --source <Panda_source_199.hdf5> --robot UR5e --gripper RobotiqHandEGripper --n 50 \
-  --osc-kp 500 --friction-scale 3 --torsion-scale 100 --hold-steps 20 \
+  --tcp-align --osc-kp 500 --friction-scale 5 --hold-steps 20 \
   --json outputs/gripper_replay/foo.json
 
 # a sweep: one "<tag>|<extra args>" per line
@@ -250,17 +370,22 @@ Checklist for adding another gripper, in the order that catches problems soonest
 
 1. `measure_gripper_geometry`: closing axis == `x`, jaw width at open == the real stroke, jaw
    width at closed ≈ 0, pad centre in the site frame ≈ `[0, 0, 0]`.
-2. `R_site_in_flange` must equal `Rz(-90°)`, like every stock robosuite gripper (bug 5).
+2. `R_site_in_flange` must equal `Rz(-90°)`, like every stock robosuite gripper (§5 bug 5).
 3. Replay 10 demos on Panda: `align` < 0.002 m / 1° and `track_err` ≈ 0.011.
 4. Replay 10 demos on IIWA: `track_err` must still be ≈ 0.012, not ≈ 0.030.
-5. Only then tune: `--osc-kp 300 --friction-scale 3 --torsion-scale 100 --hold-steps 20`, plus
-   `--open-cap` if the stroke is wider than Panda's 79 mm.
+5. Register its TCP offset: run `measure_gripper_geometry` (it prints a ready-to-paste block)
+   and add the entry to `GRIPPER_TCP_OFFSET` in `mimicgen/env_interfaces/transform.py`.
+   `transform_for_gripper` raises on an unregistered gripper rather than silently defaulting to
+   identity, so this step cannot be skipped by accident.
+6. Only then tune, starting from `--tcp-align --osc-kp 500 --friction-scale 5 --hold-steps 20`.
+   Add `--torsion-scale 100` and `--open-cap` only if it is a linkage gripper.
 
-## 7. Known limits
+## 8. Known limits
 
-- `measure_gripper_geometry` cannot load `Robotiq85Gripper` / `Robotiq140Gripper` standalone
-  (their XMLs declare duplicate mesh names, which only survives because robosuite merges them
-  into a larger model). Their strokes in §1 are datasheet values, not measured.
+- Every stroke in §1 is now measured inside a live env by saturating a held gripper action,
+  which is why the two Robotiqs read 98.8 mm / 125.1 mm rather than their 85 mm / 140 mm
+  marketing figures: those numbers are the fingertip *span*, and robosuite's models reach a
+  different opening than the datasheet.
 - One task (`NutAssemblySquare`) and one source dataset. The friction/torsion recipe is tuned
   against a thin-handled nut with a peg insert; a different object class may need a different
   balance.
@@ -269,3 +394,10 @@ Checklist for adding another gripper, in the order that catches problems soonest
   must use the same value.
 - Palm/housing geometry on YamGripper, WSG-50 and RG2 is visual-only, so those bodies cannot
   collide with the scene. Fine for this task, where nothing but the fingers approaches the nut.
+- The fingertip offsets are measured in the **open** state. For a four-bar gripper the pads
+  translate and rotate as the jaw closes, so one constant is a poor model of the whole stroke —
+  which is exactly where `--tcp-align` fails to help (Robotiq140, §3.2). A linkage-aware
+  (openness-dependent) offset would be the fix if those grippers ever matter.
+- `--tcp-align` here is validated only for **open-loop replay**. The same offsets feed
+  `RobosuiteInterface` for actual MimicGen generation, where the object-centric retargeting
+  should make them matter *more*, not less — but that has not been measured yet.

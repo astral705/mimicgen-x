@@ -31,6 +31,7 @@ Usage:
 """
 import argparse
 import json
+import os
 
 import mujoco
 import numpy as np
@@ -38,6 +39,7 @@ import numpy as np
 import robosuite as suite
 
 import mimicgen  # noqa: F401  (registers the mimicgen gripper variants)
+from mimicgen.env_interfaces import transform
 from mimicgen.utils.robosuite_1_5 import get_eef_site_name
 
 
@@ -54,6 +56,9 @@ DEFAULT_GRIPPERS = [
     "Robotiq140Gripper",
     "CalibratedRobotiq140Gripper",
     "YamGripper",
+    "RobotiqHandEGripper",
+    "WSG50Gripper",
+    "OnRobotRG2Gripper",
 ]
 
 
@@ -96,10 +101,8 @@ def _saturate(env, gripper_action, steps):
         env.step(action)
 
 
-def _measure_state(env, site_id, gripper, approach_sign):
+def _measure_state(env, origin, frame, gripper, approach_sign):
     sim = env.sim
-    origin = sim.data.site_xpos[site_id].copy()
-    frame = sim.data.site_xmat[site_id].reshape(3, 3).copy()   # site -> world, so world->site is .dot(frame)
     important = gripper.important_geoms
 
     left = _cloud_in_site_frame(sim, important["left_fingerpad"], origin, frame)
@@ -130,8 +133,14 @@ def _measure_state(env, site_id, gripper, approach_sign):
     )
 
 
-def measure(gripper_name, arm="Panda", steps=100):
-    """Measure one gripper, fully open and fully closed, in its own grip_site frame."""
+def measure(gripper_name, arm="Panda", steps=100, in_eef_frame=False):
+    """Measure one gripper, fully open and fully closed, in its own grip_site frame.
+
+    With @in_eef_frame the measurement is expressed in the frame RobosuiteInterface actually
+    hands to datagen instead -- i.e. it goes through transform.py and the offset table. That is
+    what --verify uses: it is an end-to-end check of the real code path, not a restatement of
+    the numbers this script derived.
+    """
     env = suite.make(
         env_name="Lift", robots=arm, gripper_types=gripper_name,
         has_renderer=False, has_offscreen_renderer=False, use_camera_obs=False,
@@ -151,10 +160,22 @@ def measure(gripper_name, arm="Panda", steps=100):
         approach_sign = float(np.sign(to_site.dot(env.sim.data.site_xmat[site_id].reshape(3, 3)[:, 2])))
         assert approach_sign != 0.0, "{}: site lies in the mount's xy plane".format(gripper_name)
 
+        interface = None
+        if in_eef_frame:
+            from mimicgen.env_interfaces.robosuite import RobosuiteInterface
+            interface = RobosuiteInterface(env=env)
+
         report = {"gripper": gripper_name, "approach_sign": approach_sign}
         for label, gripper_action in (("open", -1.0), ("closed", 1.0)):
             _saturate(env, gripper_action, steps)
-            report[label] = _measure_state(env, site_id, gripper, approach_sign)
+            if interface is not None:
+                pose = interface.get_robot_eef_pose()
+                origin, frame = pose[:3, 3].copy(), pose[:3, :3].copy()
+            else:
+                origin = env.sim.data.site_xpos[site_id].copy()
+                # site -> world, so world -> site is a right-multiply by this
+                frame = env.sim.data.site_xmat[site_id].reshape(3, 3).copy()
+            report[label] = _measure_state(env, origin, frame, gripper, approach_sign)
         return report
     finally:
         env.close()
@@ -169,6 +190,9 @@ def main():
     parser.add_argument("--steps", type=int, default=100,
                         help="steps to hold each gripper action for, to reach saturation")
     parser.add_argument("--json", action="store_true", help="dump the raw measurements as JSON")
+    parser.add_argument("--verify", action="store_true",
+                        help="re-measure through RobosuiteInterface with MG_TCP_ALIGN=1 and assert "
+                             "every gripper's open-state contact face lands at the same place")
     args = parser.parse_args()
 
     names = list(dict.fromkeys(args.grippers))
@@ -202,8 +226,30 @@ def main():
         offset = (reports[name]["open"]["pad_far"] - reference_far) * reports[name]["approach_sign"]
         print('    "{}": {:+.5f},'.format(name, offset))
 
+    if args.verify:
+        _verify(names, arm=args.arm, steps=args.steps, expected=reference_far)
+
     if args.json:
         print("\n" + json.dumps(reports, indent=1))
+
+
+def _verify(names, arm, steps, expected, tolerance=1e-4):
+    """End-to-end check of the shipped offsets, through the interface datagen actually calls."""
+    os.environ[transform.ENABLE_ENV_VAR] = "1"
+    print("\nVerifying with {}=1: open-state pad_far in the eef frame RobosuiteInterface "
+          "reports\n(all must equal {:.1f}mm, i.e. every gripper's fingertips land in the same "
+          "place under the same command)".format(transform.ENABLE_ENV_VAR, expected * 1000))
+    worst = 0.0
+    for name in names:
+        far = measure(name, arm=arm, steps=steps, in_eef_frame=True)["open"]["pad_far"]
+        error = far - expected
+        worst = max(worst, abs(error))
+        print("    {:<28s} {:7.2f}mm   error {:+.3f}mm  {}".format(
+            name, far * 1000, error * 1000, "ok" if abs(error) <= tolerance else "MISALIGNED"))
+    assert worst <= tolerance, (
+        "TCP alignment is off by up to {:.3f}mm; GRIPPER_TCP_OFFSET is stale, re-paste the block "
+        "printed above".format(worst * 1000))
+    print("    all aligned to within {:.3f}mm".format(worst * 1000))
 
 
 if __name__ == "__main__":

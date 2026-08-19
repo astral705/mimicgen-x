@@ -34,6 +34,7 @@ import robosuite.utils.transform_utils as T
 
 import mimicgen  # registers MimicGen tasks + the calibrated/extra gripper variants
 import mimicgen.utils.pose_utils as PoseUtils
+from mimicgen.env_interfaces import transform as EefTransforms
 
 
 # ---------------------------------------------------------------------------------------
@@ -145,6 +146,50 @@ def apply_gripper_physics(sim, grip_kp=None, force_scale=1.0, friction_scale=1.0
                 sim.model.geom_condim[i] = 6
         info["friction"] = (friction_scale, torsion_scale, len(geom_ids))
     return info
+
+
+# ---------------------------------------------------------------------------------------
+# fingertip (TCP) alignment
+# ---------------------------------------------------------------------------------------
+
+def retarget_actions_to_tcp(actions, source_gripper, target_gripper):
+    """Re-aim a recorded absolute-pose action stream at the *target gripper's fingertips*
+    instead of at its `grip_site`.
+
+    A recorded action is a world pose for the source robot's `grip_site`. That site is a
+    hand-placed constant in each gripper XML: measured with
+    `mimicgen.scripts.measure_gripper_geometry`, the distance from the site to the open jaws'
+    contact face spans 2.7 mm (Robotiq140) to 17.0 mm (RG2), against Panda's 4.4 mm. Commanding
+    the target's site to the source's site therefore parks each gripper's fingers at a different
+    depth on the object -- up to 13 mm of grasp-depth error on a nut handle that is only a few
+    mm thick.
+
+    mimicgen/env_interfaces/transform.py defines, per gripper, the constant translation along
+    the site's own approach axis that moves the site frame onto a common fingertip-referenced
+    frame ("TCP frame"). This function applies exactly the composition that module's docstring
+    specifies, only in the open-loop replay direction:
+
+        X_src   = S_src . T_src        recorded site pose -> source TCP pose
+        S_tgt   = X_src . T_tgt^-1     source TCP pose    -> the target site pose to command
+
+    Both transforms are pure translations along their own frame's +z, so orientation targets are
+    untouched and the whole thing collapses to shifting each commanded position by
+    (delta_src - delta_tgt) along that command's own approach axis.
+    """
+    T_src = EefTransforms.transform_for_gripper(source_gripper)
+    T_tgt = EefTransforms.transform_for_gripper(target_gripper)
+    if T_src.is_identity and T_tgt.is_identity:
+        return actions, 0.0
+
+    out = np.array(actions, dtype=np.float64, copy=True)
+    for t in range(len(out)):
+        pose = PoseUtils.make_pose(out[t, :3],
+                                   T.quat2mat(T.axisangle2quat(out[t, 3:6])))
+        pose = T_tgt.eef_to_site(T_src.site_to_eef(pose))
+        pos, rot = PoseUtils.unmake_pose(pose)
+        out[t, :3] = pos
+        out[t, 3:6] = T.quat2axisangle(T.mat2quat(rot))
+    return out, float(T_src.matrix[2, 3] - T_tgt.matrix[2, 3])
 
 
 def apply_open_cap(env, cap):
@@ -278,15 +323,23 @@ def replay_demo(env, actions, obj_poses, main_joint, object_geoms, warmup_interp
     nut_z0 = float(sim.data.get_joint_qpos(main_joint)[2])
     nut_z_max = nut_z0
     grasp_steps = 0
+    grasp_depth = None
     gripper = env.robots[0].gripper["right"]
 
     for t in range(len(actions)):
         env.step(actions[t])
-        pos, _ = _eef_pose(env)
+        pos, rot = _eef_pose(env)
         eef_err.append(float(np.linalg.norm(pos - actions[t, :3])))
         nut_z_max = max(nut_z_max, float(sim.data.get_joint_qpos(main_joint)[2]))
         if env._check_grasp(gripper=gripper, object_geoms=object_geoms):
             grasp_steps += 1
+            if grasp_depth is None:
+                # where the object actually ends up inside the jaw, along the approach axis,
+                # measured from the grip_site. This is the quantity fingertip (TCP) alignment
+                # exists to equalise across grippers: subtract the gripper's own site->fingertip
+                # reach (measure_gripper_geometry's pad_far) to get depth behind the fingertip.
+                obj_pos = np.asarray(sim.data.get_joint_qpos(main_joint)[:3], dtype=np.float64)
+                grasp_depth = float((obj_pos - pos).dot(rot[:, 2]))
         if video_writer is not None:
             video_writer.append_data(sim.render(height=256, width=256, camera_name=camera)[::-1])
 
@@ -301,6 +354,7 @@ def replay_demo(env, actions, obj_poses, main_joint, object_geoms, warmup_interp
         max_track_err=float(np.max(eef_err)),
         lift=float(nut_z_max - nut_z0),
         grasp_steps=grasp_steps,
+        grasp_depth=grasp_depth,
     )
 
 
@@ -322,6 +376,10 @@ def main():
     p.add_argument("--condim", type=int, default=None)
     p.add_argument("--mass-scale", type=float, default=1.0,
                    help="scale every gripper body's mass and inertia")
+    p.add_argument("--tcp-align", action="store_true",
+                   help="aim the replayed actions at the target gripper's fingertips instead of "
+                        "its grip_site, using mimicgen/env_interfaces/transform.py's per-gripper "
+                        "offsets (implies MG_TCP_ALIGN=1 for this process)")
     p.add_argument("--open-cap", type=float, default=None,
                    help="fraction of the native open->closed travel at which a held \"open\" "
                         "action saturates; use it to narrow a jaw that opens wider than Panda's")
@@ -339,6 +397,9 @@ def main():
     p.add_argument("--video-n", type=int, default=3)
     args = p.parse_args()
 
+    if args.tcp_align:
+        os.environ[EefTransforms.ENABLE_ENV_VAR] = "1"
+
     src = h5py.File(args.source, "r")
     env_meta = json.loads(src["data"].attrs["env_args"])
     demo_keys = sorted(src["data"].keys(), key=lambda k: int(k.split("_")[1]))
@@ -350,11 +411,16 @@ def main():
     src_env.reset()
     obj_poses_per_demo = [source_object_poses(src_env.sim, src["data"][k]["states"][0])
                           for k in demo_keys]
+    src_gripper_cls = src_env.robots[0].gripper["right"]
     src_env.close()
 
     env = make_env(env_meta, args.robot, args.gripper, args.osc_kp, args.damping_ratio,
                    render_offscreen=args.video is not None)
     env.reset()
+    # the source dataset records no gripper_types, so the source robot's default gripper is the
+    # one whose site the recorded poses refer to
+    source_gripper = type(src_gripper_cls).__name__
+    target_gripper = type(env.robots[0].gripper["right"]).__name__
     # the task object whose pose defines lift/grasp diagnostics
     main_obj = getattr(env, "obj_to_use", None) or sorted(object_free_joints(env.sim))[0].split("_joint")[0]
     main_joint = main_obj + "_joint0"
@@ -383,16 +449,24 @@ def main():
 
     results, t0 = [], time.time()
     for i, key in enumerate(demo_keys):
-        r = replay_demo(env, src["data"][key]["actions"][:], obj_poses_per_demo[i],
+        actions = src["data"][key]["actions"][:]
+        actions, tcp_shift = retarget_actions_to_tcp(actions, source_gripper, target_gripper)
+        if i == 0:
+            print("[TCP] source={} target={} shift={:+.5f}m along the tool axis".format(
+                source_gripper, target_gripper, tcp_shift), flush=True)
+        r = replay_demo(env, actions, obj_poses_per_demo[i],
                         main_joint, object_geoms,
                         warmup_interp=args.warmup_interp, warmup_hold=args.warmup_hold,
                         hold_steps=args.hold_steps,
                         video_writer=writer if (writer is not None and i < args.video_n) else None)
         r["demo"] = key
         results.append(r)
-        print("REPLAY {} {} align={:.4f}m/{:.1f}deg lift={:.3f} track_err={:.4f} grasp={}".format(
-            key, "PASS" if r["success"] else "FAIL", r["align_pos_err"], r["align_ori_err"],
-            r["lift"], r["mean_track_err"], r["grasp_steps"]), flush=True)
+        print("REPLAY {} {} align={:.4f}m/{:.1f}deg lift={:.3f} track_err={:.4f} grasp={} "
+              "depth={}".format(
+                  key, "PASS" if r["success"] else "FAIL", r["align_pos_err"], r["align_ori_err"],
+                  r["lift"], r["mean_track_err"], r["grasp_steps"],
+                  "n/a" if r["grasp_depth"] is None else "{:+.4f}".format(r["grasp_depth"])),
+              flush=True)
 
     if writer is not None:
         writer.close()
@@ -407,6 +481,9 @@ def main():
         mean_align_ori_err=float(np.mean([r["align_ori_err"] for r in results])),
         mean_track_err=float(np.mean([r["mean_track_err"] for r in results])),
         mean_grasp_steps=float(np.mean([r["grasp_steps"] for r in results])),
+        mean_grasp_depth=(float(np.mean([r["grasp_depth"] for r in results
+                                         if r["grasp_depth"] is not None]))
+                          if any(r["grasp_depth"] is not None for r in results) else None),
         seconds=time.time() - t0,
     )
     print("SUMMARY " + json.dumps(summary), flush=True)
