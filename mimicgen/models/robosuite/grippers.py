@@ -144,8 +144,16 @@ class YamGripper(GripperModel):
 
     def format_action(self, action):
         """
-        Maps continuous action into the finger's real joint-position ctrl target.
-        -1 => open (toward 0.039574), 1 => closed (toward 0)
+        -1 => open, 1 => closed.
+
+        The returned value is NOT a joint position: robosuite's SimpleGripController affinely
+        maps whatever format_action returns from [-1, 1] onto the actuator's own ctrlrange
+        (`scale_action`), exactly as PandaGripper/Robotiq85Gripper do. This gripper's actuator
+        has ctrlrange="0 0.039574" with 0 = closed, so +1 here means fully open and -1 fully
+        closed. An earlier version returned the raw joint target (0 .. 0.039574) directly, which
+        the controller then rescaled a second time: a "fully open" command of 0.039574 landed at
+        ctrl = 0.0206, i.e. the jaws sat frozen half-open and never moved for the whole episode
+        regardless of the commanded action (0/50 success, no grasp ever completed).
 
         Args:
             action (np.array): gripper-specific action
@@ -154,24 +162,30 @@ class YamGripper(GripperModel):
             AssertionError: [Invalid action dimension size]
         """
         assert len(action) == 1
-        self.current_action = np.clip(self.current_action - self.speed * np.sign(action), 0.0, 0.039574)
+        self.current_action = np.clip(self.current_action - self.speed * np.sign(action), -1.0, 1.0)
         return self.current_action
 
     @property
     def init_qpos(self):
-        return np.array([0.039574])
+        # Half-open, i.e. the joint pose corresponding to robosuite's per-episode reset of
+        # current_action to 0 (which maps to the midpoint of the actuator's ctrlrange). Same
+        # relationship PandaGripper has between its init_qpos 0.0208 and its ctrlrange [0, 0.04].
+        return np.array([0.019787, 0.019787])
 
     @property
     def speed(self):
-        return 0.01
+        # normalized units per control step, so a full open<->close sweep takes 10 steps -- the
+        # same rate as PandaGripper / Robotiq85Gripper, which is what the replayed Panda source
+        # actions' grasp dwell budget assumes
+        return 0.2
 
     @property
     def _important_geoms(self):
         return {
-            "left_finger": ["left_finger_collision"],
-            "right_finger": ["right_finger_collision"],
-            "left_fingerpad": ["left_finger_collision"],
-            "right_fingerpad": ["right_finger_collision"],
+            "left_finger": ["left_fingerpad_collision"],
+            "right_finger": ["right_fingerpad_collision"],
+            "left_fingerpad": ["left_fingerpad_collision"],
+            "right_fingerpad": ["right_fingerpad_collision"],
         }
 
 
