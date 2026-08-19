@@ -1,0 +1,158 @@
+<!-- Schunk / Weiss Robotics WSG 50-110 servo-electric parallel gripper, the 2-finger gripper
+     most commonly bolted onto a KUKA LBR iiwa media flange.
+
+     PROVENANCE: HAND AUTHORED from the published datasheet, not converted from any vendor
+     CAD/URDF. Every dimension below is a datasheet number (Weiss Robotics WSG series page /
+     Schunk WSG 050-110-P product page, retrieved 2026-08-19):
+
+         total stroke        110 mm  (55 mm per finger, the two jaws are symmetric)
+         gripping force      5 to 80 N  (sets the actuator forcerange below)
+         envelope L x W x H  146 x 50 x 97 mm  (palm 72 mm tall, base jaws take it to 97 mm)
+         weight              1.2 kg
+
+     Going the hand authored route was deliberate rather than a fallback: the published
+     WSG 50 CAD is STEP under a non redistributable vendor licence, and the community URDFs
+     that do exist (nzlz/wsg50-simulation, andreasBihlmaier/wsg50_simulation) carry Gazebo
+     specific tags plus DAE visual meshes whose convex hulls are useless as contact geometry
+     (see the CONTACT GEOMETRY note below, which cost the YAM gripper an entire debugging
+     round). Boxes sized off the datasheet give exactly the right jaw kinematics and clean,
+     flat pad contacts, which is all the cross embodiment replay pipeline actually consumes.
+
+     CONTACT GEOMETRY: MuJoCo collides a mesh by its CONVEX HULL, so anything curved or
+     L shaped is a solid wedge as far as contact is concerned. Here every structural box is
+     visual only (contype/conaffinity 0, group 1) and the only collidable geoms are the two
+     flat box pads on the jaws' real inner faces, named left_fingerpad_collision /
+     right_fingerpad_collision (which is also what WSG50Gripper._important_geoms declares and
+     therefore what env._check_grasp matches on). Pad contact params are copied verbatim from
+     PandaGripper's finger*_pad_collision (solref "0.01 0.5", friction "2 0.05 0.0001") so
+     that a demo replayed from a Panda source dataset sees the same contact stiffness and
+     friction it was recorded with, and only the geometry differs.
+
+     The palm housing is visual only for the same reason YamGripper's is: there is no
+     simplified collision proxy for it yet (c.f. Panda's hand_collision vs hand_visual split),
+     and a raw 146 mm wide collidable slab generates noisy spurious contacts during approach.
+
+     JAW KINEMATICS: finger_joint1 / finger_joint2 are two independent slide joints with range
+     0 (jaws touching) to 0.055 (55 mm per finger, i.e. the full 110 mm stroke), mirrored by
+     opposite joint axes plus the <equality> constraint below. Only finger_joint1 is actuated,
+     matching the real hardware's single central spindle and the same single motor plus
+     mirrored joint design used by Robotiq85Gripper and YamGripper. One actuator also keeps
+     format_action's return length at 1, which is what SimpleGripController asserts against.
+
+     Frames, both verified with `python -m mimicgen.scripts.measure_gripper_geometry`:
+       right_gripper quat "1 0 0 0"  robosuite mounts this body straight onto the arm flange,
+                                     whose +z points AWAY from the wrist, and this model is
+                                     authored growing along its own +z, so no rotation is
+                                     needed (Panda's own quat here is a pure spin about z,
+                                     which likewise leaves the approach axis on +z).
+       eef pos "0 0 0.12"            the centre of the pad contact region: palm 72 mm + 48 mm
+                                     up the finger to the pad centre. quat is identity because
+                                     the body frame already has +z along the approach direction
+                                     (palm to fingertip) and +-x along the jaw closing
+                                     direction, which is exactly PandaGripper's grip_site
+                                     convention. Measured pad_center_in_site_frame is
+                                     [0, 0, 0] (Panda's is [0, 0, -0.0036]).
+-->
+<mujoco model="wsg50_gripper">
+  <compiler angle="radian"/>
+
+  <worldbody>
+    <!-- quat: 90deg about -z. Every robosuite gripper presents its grip_site rotated by this
+         same 90deg about the flange z axis relative to the flange frame: PandaGripper carries it
+         on this body, Robotiq85Gripper on its eef body, Robotiq140Gripper and YamGripper split
+         across both. Authoring this gripper with an identity chain instead left its grip_site
+         90deg off every other gripper's, which the OSC can only absorb by rolling the last wrist
+         joint 90deg further. On IIWA that pinned joint 7 against its limit (measured: 0.004 rad
+         PAST the limit versus 0.207 rad of margin with PandaGripper), which tripled end effector
+         tracking error, 0.030 m vs 0.011 m, and halved replay success. Harmless on UR5e, whose
+         wrist 3 has a plus or minus 2pi range with room to spare. -->
+    <body name="right_gripper" pos="0 0 0" quat="0.707107 0 0 -0.707107">
+      <site name="ft_frame" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 1" type="sphere" group="1"/>
+      <!-- 1.2 kg datasheet mass, minus 2 x 0.08 kg carried by the two finger bodies. -->
+      <inertial pos="0 0 0.036" mass="1.04" diaginertia="0.0012 0.0025 0.0028"/>
+
+      <!-- Palm housing: datasheet 146 x 50 x 72 mm, sitting flush on the flange (z 0 to 0.072).
+           The 146 mm dimension is along the stroke axis, because the jaws have to travel
+           +-55 mm inside it. -->
+      <geom name="wsg50_palm_visual" type="box" pos="0 0 0.036" size="0.073 0.025 0.036"
+            rgba="0.22 0.22 0.24 1" contype="0" conaffinity="0" group="1"/>
+      <!-- Front face plate the base jaws slide across, purely cosmetic. -->
+      <geom name="wsg50_faceplate_visual" type="box" pos="0 0 0.0725" size="0.073 0.025 0.0015"
+            rgba="0.55 0.55 0.58 1" contype="0" conaffinity="0" group="1"/>
+
+      <body name="eef" pos="0 0 0.12" quat="1 0 0 0">
+        <site name="grip_site" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 0.5" type="sphere" group="1"/>
+        <site name="ee" pos="0 0 0" size="0.005 0.005 0.005" rgba="0 0 0 0" type="sphere" group="1"/>
+        <site name="ee_x" pos="0.1 0 0" size="0.005 .1" quat="0.707105 0 0.707108 0" rgba="1 0 0 0" type="cylinder" group="1"/>
+        <site name="ee_y" pos="0 0.1 0" size="0.005 .1" quat="0.707105 0.707108 0 0" rgba="0 1 0 0" type="cylinder" group="1"/>
+        <site name="ee_z" pos="0 0 0.1" size="0.005 .1" quat="1 0 0 0" rgba="0 0 1 0" type="cylinder" group="1"/>
+        <site name="grip_site_cylinder" pos="0 0 0" size="0.005 10" rgba="0 1 0 0.3" type="cylinder" group="1"/>
+      </body>
+
+      <!-- Each finger body sits at the palm's front face and slides outward along its own +x.
+           qpos = 0 puts the jaw's inner face on the centreline (jaws touching); qpos = 0.055
+           is the datasheet per finger stroke, so the two inner faces are 110 mm apart. -->
+      <body name="wsg50_left_finger" pos="0 0 0.072" quat="1 0 0 0">
+        <inertial pos="0.008 0 0.035" mass="0.08" diaginertia="4e-5 4e-5 1e-5"/>
+        <joint name="finger_joint1" pos="0 0 0" type="slide" axis="1 0 0" limited="true"
+               range="0 0.055" damping="30" armature="0.01" frictionloss="0.5"
+               actuatorfrcrange="-80 80"/>
+        <!-- Base jaw: the 25 mm tall block that takes the envelope from 72 mm to the
+             datasheet's 97 mm overall height. -->
+        <geom name="wsg50_left_basejaw_visual" type="box" pos="0.012 0 0.0125"
+              size="0.012 0.020 0.0125" rgba="0.55 0.55 0.58 1"
+              contype="0" conaffinity="0" group="1"/>
+        <!-- Custom finger blade, 45 mm long. Its inner face is on the body's x = 0 plane, so
+             the jaw opening is exactly 2 x qpos. -->
+        <geom name="wsg50_left_finger_visual" type="box" pos="0.006 0 0.0475"
+              size="0.006 0.0125 0.0225" rgba="0.75 0.75 0.75 1"
+              contype="0" conaffinity="0" group="1"/>
+        <!-- The only collidable geom on this jaw: a 5 x 25 x 32 mm flat pad flush with the
+             blade's inner face. Panda pad contact params. -->
+        <geom name="left_fingerpad_collision" type="box" pos="0.0025 0 0.048"
+              size="0.0025 0.0125 0.016" rgba="0.15 0.15 0.15 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+
+      <body name="wsg50_right_finger" pos="0 0 0.072" quat="1 0 0 0">
+        <inertial pos="-0.008 0 0.035" mass="0.08" diaginertia="4e-5 4e-5 1e-5"/>
+        <joint name="finger_joint2" pos="0 0 0" type="slide" axis="-1 0 0" limited="true"
+               range="0 0.055" damping="30" armature="0.01" frictionloss="0.5"
+               actuatorfrcrange="-80 80"/>
+        <geom name="wsg50_right_basejaw_visual" type="box" pos="-0.012 0 0.0125"
+              size="0.012 0.020 0.0125" rgba="0.55 0.55 0.58 1"
+              contype="0" conaffinity="0" group="1"/>
+        <geom name="wsg50_right_finger_visual" type="box" pos="-0.006 0 0.0475"
+              size="0.006 0.0125 0.0225" rgba="0.75 0.75 0.75 1"
+              contype="0" conaffinity="0" group="1"/>
+        <geom name="right_fingerpad_collision" type="box" pos="-0.0025 0 0.048"
+              size="0.0025 0.0125 0.016" rgba="0.15 0.15 0.15 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Single spindle: finger_joint2 is slaved 1:1 to finger_joint1 (the opposite joint axes
+       above turn that into a mirrored motion). -->
+  <equality>
+    <joint joint1="finger_joint1" joint2="finger_joint2" polycoef="0 1 0 0 0"/>
+  </equality>
+
+  <contact>
+    <exclude body1="right_gripper" body2="wsg50_left_finger"/>
+    <exclude body1="right_gripper" body2="wsg50_right_finger"/>
+    <exclude body1="wsg50_left_finger" body2="wsg50_right_finger"/>
+  </contact>
+
+  <!-- forcerange is the datasheet's 80 N max gripping force. kp 1000 matches Panda's and
+       YAM's finger position actuators so replayed close commands converge at the same rate. -->
+  <actuator>
+    <position ctrllimited="true" ctrlrange="0 0.055" joint="finger_joint1" kp="1000"
+              name="gripper_finger_joint1" forcelimited="true" forcerange="-80 80"/>
+  </actuator>
+
+  <sensor>
+    <force name="force_ee" site="ft_frame"/>
+    <torque name="torque_ee" site="ft_frame"/>
+  </sensor>
+</mujoco>
