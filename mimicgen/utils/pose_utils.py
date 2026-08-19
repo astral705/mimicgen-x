@@ -258,6 +258,50 @@ def interpolate_poses(pose_1, pose_2, num_steps=None, step_size=None, perturb=Fa
     return pose_steps, num_steps - 1
 
 
+def stretch_pose_trajectory(poses, gripper_actions, stretch_factor):
+    """
+    Slow down a per-step target pose trajectory by inserting linearly-interpolated poses
+    between every consecutive pair of waypoints, so that @stretch_factor physical simulation
+    steps are spent moving between what were originally consecutive single-step targets.
+    The gripper action of the earlier waypoint is held across the inserted points, so the
+    relative order in which gripper actions change (e.g. open -> close) is preserved exactly,
+    just spread over more physical steps. This is useful for controllers/embodiments that
+    cannot track the source trajectory's original per-step motion fast enough, since it gives
+    them proportionally more time to converge to each target before the next one is commanded.
+
+    Args:
+        poses (np.array): (T, 4, 4) pose sequence
+        gripper_actions (np.array): (T, D) gripper action sequence, same length as poses
+        stretch_factor (int): how many physical steps to spend per original step (>= 1;
+            1 means no change)
+
+    Returns:
+        stretched_poses (np.array): pose sequence of length (T - 1) * stretch_factor + 1
+        stretched_gripper_actions (np.array): gripper action sequence of the same length
+    """
+    assert stretch_factor >= 1
+    if (stretch_factor == 1) or (len(poses) < 2):
+        return poses, gripper_actions
+
+    pose_segments = [poses[0:1]]
+    gripper_segments = [gripper_actions[0:1]]
+    for t in range(len(poses) - 1):
+        interp_poses, _ = interpolate_poses(
+            pose_1=poses[t],
+            pose_2=poses[t + 1],
+            num_steps=(stretch_factor - 1),
+        )
+        # drop the first point in this segment - it is the last point of the previous segment
+        pose_segments.append(interp_poses[1:])
+        gripper_segments.append(
+            np.array([gripper_actions[t]] * (stretch_factor - 1) + [gripper_actions[t + 1]])
+        )
+
+    stretched_poses = np.concatenate(pose_segments, axis=0)
+    stretched_gripper_actions = np.concatenate(gripper_segments, axis=0)
+    return stretched_poses, stretched_gripper_actions
+
+
 def transform_source_data_segment_using_object_pose(
     obj_pose,
     src_eef_poses,

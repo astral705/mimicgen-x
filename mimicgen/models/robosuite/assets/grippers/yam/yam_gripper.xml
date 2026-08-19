@@ -1,0 +1,95 @@
+<!-- Adapted from i2rt-robotics/i2rt (MIT License), path
+     i2rt/robot_models/arm/yam/v1/yam_crank_4310_d405.xml, commit as of 2026-08-18. Only the
+     gripper subtree (the source file's "gripper" body, i.e. everything below its arm's wrist
+     roll joint) is kept: the arm (joint1-5), wrist-roll joint6, and wrist camera geometry are
+     dropped, since this is meant to be a standalone GripperModel mountable on any arm.
+
+     joint1/joint2 here (source called them joint7/joint8) are two independent slide fingers,
+     mirrored via an equality constraint rather than a four-bar linkage; this is a genuinely
+     parallel-jaw gripper, unlike Robotiq85/140 or XArm7Gripper in this same directory tree.
+     Only finger_joint1 is actuated; finger_joint2 is slaved to it by the equality constraint
+     below (same pattern as Robotiq85Gripper's single-motor plus mirrored-joint design).
+
+     Palm housing geom is visual-only (contype/conaffinity 0) for this first pass; the source
+     file left it collidable by default, but we don't yet have a simplified collision proxy for
+     it (c.f. Panda's hand_collision vs hand_visual split), so leaving it collidable risked noisy
+     spurious contacts against objects during approach without any tuning. Finger geoms use the
+     raw STL as both visual and collision (MuJoCo's default mesh collision uses the convex hull),
+     same simplification the source file itself uses: no separate box-primitive pad proxy like
+     Panda's finger_joint1_tip. Revisit both if grasp contact quality (not just detection) turns
+     out to matter. -->
+<mujoco model="yam_gripper">
+  <!-- No <compiler meshdir> here (unlike the source file): robosuite merges each robot/gripper
+       XML into one combined model string and resolves every mesh `file` path relative to that
+       sub-XML's own directory directly, without honoring a per-file compiler meshdir override
+       (verified empirically: with meshdir="meshes" set, robosuite looked for
+       grippers/yam/gripper.stl, not grippers/yam/meshes/gripper.stl). native robosuite gripper
+       XMLs (e.g. panda_gripper.xml) have no compiler element for the same reason. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="gripper_body" file="meshes/gripper.stl"/>
+    <mesh name="tip_left" file="meshes/tip_left.stl"/>
+    <mesh name="tip_right" file="meshes/tip_right.stl"/>
+  </asset>
+
+  <worldbody>
+    <body name="right_gripper" pos="0 0 0" quat="1 0 0 0">
+      <site name="ft_frame" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 1" type="sphere" group="1"/>
+      <inertial pos="0 0 -0.027" quat="0.5 0.5 -0.5 -0.5" mass="0.45" diaginertia="0.0005 0.0004 0.0003"/>
+      <geom pos="0.164101 0 0.110597" quat="0.5 0.5 -0.5 -0.5" type="mesh" rgba="1 0.6 0 1"
+            mesh="gripper_body" contype="0" conaffinity="0" group="1" name="gripper_visual"/>
+
+      <!-- eef z placement (-0.13) verified against the actual world-frame AABB of the finger
+           collision meshes after loading this file in MuJoCo (mj_forward): both fingers' mesh
+           extent spans roughly z=[-0.147,-0.053] in this frame, so -0.13 sits near their tip,
+           within the overlap region where contact happens. The source file's own grasp_site
+           (pos 0 0 -0.1347) is explicitly flagged in its comments as an unverified value carried
+           over from a different gripper variant; it coincidentally falls in the same range,
+           which is corroborating but was not taken on faith, since -0.13 was derived independently. -->
+      <body name="eef" pos="0 0 -0.13" quat="1 0 0 0">
+        <site name="grip_site" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 0.5" type="sphere" group="1"/>
+        <site name="ee" pos="0 0 0" size="0.005 0.005 0.005" rgba="0 0 0 0" type="sphere" group="1"/>
+        <site name="ee_x" pos="0.1 0 0" size="0.005 .1" quat="0.707105 0 0.707108 0" rgba="1 0 0 0" type="cylinder" group="1"/>
+        <site name="ee_y" pos="0 0.1 0" size="0.005 .1" quat="0.707105 0.707108 0 0" rgba="0 1 0 0" type="cylinder" group="1"/>
+        <site name="ee_z" pos="0 0 0.1" size="0.005 .1" quat="1 0 0 0" rgba="0 0 1 0" type="cylinder" group="1"/>
+        <site name="grip_site_cylinder" pos="0 0 0" size="0.005 10" rgba="0 1 0 0.3" type="cylinder" group="1"/>
+      </body>
+
+      <body name="tip_left" pos="-0.0392 0.037 -0.0605" quat="0.5 0.5 -0.5 -0.5">
+        <inertial pos="0.03 -0.04 -0.039" mass="0.075" diaginertia="6e-5 6e-5 3e-5"/>
+        <joint name="finger_joint1" pos="0 0 0" type="slide" axis="1 0 0" range="0 0.039574"
+               damping="10" armature="0.01" frictionloss="0.5" actuatorfrcrange="-20 20"/>
+        <geom pos="0.03495 0.171097 -0.203301" quat="1 0 0 0" type="mesh" rgba="0.74902 0.74902 0.74902 1"
+              mesh="tip_left" name="left_finger_collision" solref="0.01 0.5" friction="2 0.05 0.0001" condim="4"/>
+      </body>
+      <body name="tip_right" pos="0.0392 -0.037 -0.0605" quat="0.5 0.5 -0.5 -0.5">
+        <inertial pos="-0.03 -0.04 0.039" mass="0.075" diaginertia="6e-5 6e-5 3e-5"/>
+        <joint name="finger_joint2" pos="0 0 0" type="slide" axis="-1 0 0" range="0 0.039574"
+               damping="10" armature="0.01" frictionloss="0.5" actuatorfrcrange="-20 20"/>
+        <geom pos="-0.03495 0.171097 -0.124901" quat="1 0 0 0" type="mesh" rgba="0.74902 0.74902 0.74902 1"
+              mesh="tip_right" name="right_finger_collision" solref="0.01 0.5" friction="2 0.05 0.0001" condim="4"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <equality>
+    <joint joint1="finger_joint1" joint2="finger_joint2" polycoef="0 1 0 0 0"/>
+  </equality>
+
+  <contact>
+    <exclude body1="right_gripper" body2="tip_left"/>
+    <exclude body1="right_gripper" body2="tip_right"/>
+    <exclude body1="tip_left" body2="tip_right"/>
+  </contact>
+
+  <actuator>
+    <position ctrllimited="true" ctrlrange="0 0.039574" joint="finger_joint1" kp="1000"
+              name="gripper_finger_joint1" forcelimited="true" forcerange="-20 20"/>
+  </actuator>
+
+  <sensor>
+    <force name="force_ee" site="ft_frame"/>
+    <torque name="torque_ee" site="ft_frame"/>
+  </sensor>
+</mujoco>

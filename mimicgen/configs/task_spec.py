@@ -31,6 +31,7 @@ class MG_TaskSpec:
         num_interpolation_steps=5,
         num_fixed_steps=0,
         apply_noise_during_interpolation=False,
+        playback_stretch=1,
     ):
         """
         Add subtask to this task spec.
@@ -70,8 +71,14 @@ class MG_TaskSpec:
                 this subtask segment) to add to give the robot time to reach the pose needed to carry 
                 out this subtask segment
 
-            apply_noise_during_interpolation (bool): if True, apply action noise during interpolation phase 
+            apply_noise_during_interpolation (bool): if True, apply action noise during interpolation phase
                 leading up to this subtask, as well as during the execution of this subtask
+
+            playback_stretch (int): if greater than 1, slows down replay of this subtask's source
+                segment by this factor (see @mimicgen.utils.pose_utils.stretch_pose_trajectory),
+                giving embodiments with slower pose-tracking convergence more physical timesteps to
+                catch up to each commanded target before the next one is issued. Does not change the
+                relative timing of subtask termination signals (e.g. gripper close) within the segment.
         """
         if subtask_term_offset_range is None:
             # corresponds to no offset
@@ -90,6 +97,7 @@ class MG_TaskSpec:
             num_interpolation_steps=num_interpolation_steps,
             num_fixed_steps=num_fixed_steps,
             apply_noise_during_interpolation=apply_noise_during_interpolation,
+            playback_stretch=playback_stretch,
         ))
 
     @classmethod
