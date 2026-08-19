@@ -1,0 +1,181 @@
+<!-- Robotiq Hand-E: 1 DoF, 2 finger, genuinely PARALLEL jaw gripper (both jaws translate on a
+     common rail, so the jaw faces stay parallel at every opening; unlike Robotiq85/140 and
+     XArm7Gripper in robosuite, which are four bar linkages whose jaws rotate as they close).
+
+     GEOMETRY SOURCE: macmacal/robotiq_hande_description (Apache License 2.0), commit
+     5ae8b97068f8a1136d37dd476b72bafc2b1cdfb0, 2025-08-25,
+     https://github.com/macmacal/robotiq_hande_description
+     That package's meshes are FreeCAD conversions of the STEP files Robotiq publishes on its
+     own support site, and its URDF (urdf/robotiq_hande_gripper.xacro) is the authority for
+     every dimension used below:
+       body height 99.0mm, body radius 37.5mm, body mass 0.86387kg,
+       finger prismatic joints mounted at z = 99.0mm, axes +x / -x, range 0 .. 25mm each
+         (so the JAW WIDTH is 2x the joint value: 0 .. 50mm, matching the Hand-E datasheet's
+          50mm stroke; joint 0 == fully CLOSED, joint 0.025 == fully OPEN),
+       finger mass 0.03804kg, finger effort limit 130N (datasheet grip force 60..130N),
+       fingertip frame ("hande_end") at z = 99.0 + 46.5 = 145.5mm.
+     Meshes: hande.dae and finger.dae from that repo, converted DAE to binary STL with trimesh.
+     hande.dae was decimated 63196 to 20000 faces (bounding box preserved to within 0.07mm,
+     checked against the original); finger.dae is kept at its original 6442 faces because it is
+     already small and decimating it distorted the carriage by ~1mm. The IO coupler mesh is NOT
+     used: it is the UR e-series specific 11mm adapter plate, and robosuite mounts a gripper
+     straight onto whatever arm flange it is asked for.
+
+     CONTACT GEOMETRY: the finger STL is VISUAL ONLY and each jaw's contact is two boxes.
+     MuJoCo collides a mesh by its CONVEX HULL, and this finger mesh is an L: a flat jaw blade
+     plus the carriage that runs back inside the housing (mesh x range -33.7mm .. +11.5mm, i.e.
+     the hull of ONE finger already spans the whole jaw gap and then some), so leaving it
+     collidable would make the jaws interpenetrate permanently and nothing could ever be
+     grasped. The real jaw blade is however a plain rectangular block, so a box is not an
+     approximation here, it is exact. The two boxes per finger reproduce the source repo's
+     finger_collision.dae block (x 0 .. 11.0mm, y -10.7 .. +10.5mm, z 6.0 .. 47.55mm, measured
+     off that mesh's vertices), split at z = 27.55mm into:
+       *_fingerpad_collision  the distal 20mm, the region a real Hand-E grasps with. This is
+                              what _important_geoms / env._check_grasp keys on, and what
+                              defines the TCP below. Panda pad contact params (solref
+                              "0.01 0.5", friction "2 0.05 0.0001").
+       *_finger_collision     the proximal 21.55mm of the same blade, so objects cannot tunnel
+                              into the back of the jaw. Panda finger (not pad) contact params.
+     The housing keeps a real collision geom, unlike the YAM gripper's visual only palm: the
+     Hand-E housing is a plain cylinder, so a cylinder primitive is an exact proxy and costs
+     nothing in contact quality. -->
+<mujoco model="robotiq_hande_gripper">
+  <!-- No <compiler meshdir> (same reasoning as grippers/yam/yam_gripper.xml): robosuite merges
+       every robot/gripper XML into one model string and resolves each mesh `file` relative to
+       that sub XML's own directory, ignoring a per file meshdir override. -->
+  <compiler angle="radian"/>
+
+  <asset>
+    <mesh name="hande_body" file="meshes/hande_body.stl"/>
+    <mesh name="hande_finger" file="meshes/hande_finger.stl"/>
+  </asset>
+
+  <worldbody>
+    <!-- quat identity: robosuite mounts this body directly on the arm flange, whose +z points
+         AWAY from the wrist, and the source URDF already builds the Hand-E along +z from its
+         mounting face (coupler at z=0, body 0..99mm, fingers beyond that). So unlike the YAM
+         gripper (which needed a 180deg flip about x) nothing has to be rotated here: the
+         fingers stick out along +z and the jaws close along +-x. -->
+    <!-- quat: 90deg about -z. Every robosuite gripper presents its grip_site rotated by this
+         same 90deg about the flange z axis relative to the flange frame: PandaGripper carries it
+         on this body, Robotiq85Gripper on its eef body, Robotiq140Gripper and YamGripper split
+         across both. Authoring this gripper with an identity chain instead left its grip_site
+         90deg off every other gripper's, which the OSC can only absorb by rolling the last wrist
+         joint 90deg further. On IIWA that pinned joint 7 against its limit (measured: 0.004 rad
+         PAST the limit versus 0.207 rad of margin with PandaGripper), which tripled end effector
+         tracking error, 0.030 m vs 0.011 m, and halved replay success. Harmless on UR5e, whose
+         wrist 3 has a plus or minus 2pi range with room to spare. -->
+    <body name="right_gripper" pos="0 0 0" quat="0.707107 0 0 -0.707107">
+      <site name="ft_frame" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 1" type="sphere" group="1"/>
+      <!-- URDF body mass 0.86387kg; cylinder inertia about its own centre for r=0.0375,
+           h=0.099: Ixx=Iyy=m(3r^2+h^2)/12=1.01e-3, Izz=m r^2/2=6.07e-4. -->
+      <inertial pos="0 0 0.0495" mass="0.86387" diaginertia="0.00101 0.00101 0.000607"/>
+      <geom name="hande_body_visual" pos="0 0 0" type="mesh" mesh="hande_body"
+            contype="0" conaffinity="0" group="1" rgba="0.15 0.15 0.16 1"/>
+      <geom name="hande_body_collision" type="cylinder" pos="0 0 0.0495" size="0.0375 0.0495"
+            group="0" rgba="0.15 0.15 0.16 1"/>
+
+      <!-- eef pose, i.e. the frame the OSC controller commands during cross-embodiment replay.
+           Set so this gripper presents the SAME grasp frame convention as PandaGripper, which
+           is the only thing that makes replaying Panda's recorded absolute pose actions
+           meaningful. Verified with `python -m mimicgen.scripts.measure_gripper_geometry
+           PandaGripper RobotiqHandEGripper`:
+
+             position  z = 0.099 (top of the housing, where the finger joints are mounted)
+                       + 0.03755 (centre of the distal pad box in the finger's own frame)
+                       = 0.13655. x = y = 0 because the two pads are mirror images about the
+                       jaw axis, so their combined centroid is on the axis at every opening.
+                       This puts grip_site at the centre of the pad contact region, i.e.
+                       pad_center_in_site_frame == [0, 0, 0] (Panda: [0, 0, -0.0036]).
+             quat      identity. The body frame's +z already IS the approach direction (palm to
+                       fingertip) and its +-x already IS the jaw closing direction, which is
+                       exactly Panda's grip_site convention, so no rotation is needed.
+
+           The pad box's distal face is flush with the blade tip (0.099 + 0.04755 = 0.14655), so
+           the fingertips protrude 0.14655 - 0.13655 = 10.0mm past the site, close to Panda's
+           ~6.4mm. That matters because a replayed Panda demo drives this site to a pose chosen
+           for Panda's fingers, and a much longer protrusion would drive the fingertips into
+           the table before the jaws close. It is also why the pad box is only the distal 20mm
+           of the 41.5mm blade rather than the whole blade (whole blade would have put the site
+           21mm behind the fingertips, and measured against a replayed Panda demo the nut handle
+           ends up 10mm PAST the site along the approach axis, i.e. right at the fingertips, so
+           the distal end of the blade is the part that does the work). -->
+      <body name="eef" pos="0 0 0.13655" quat="1 0 0 0">
+        <site name="grip_site" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 0.5" type="sphere" group="1"/>
+        <site name="ee" pos="0 0 0" size="0.005 0.005 0.005" rgba="0 0 0 0" type="sphere" group="1"/>
+        <site name="ee_x" pos="0.1 0 0" size="0.005 .1" quat="0.707105 0 0.707108 0" rgba="1 0 0 0" type="cylinder" group="1"/>
+        <site name="ee_y" pos="0 0.1 0" size="0.005 .1" quat="0.707105 0.707108 0 0" rgba="0 1 0 0" type="cylinder" group="1"/>
+        <site name="ee_z" pos="0 0 0.1" size="0.005 .1" quat="1 0 0 0" rgba="0 0 1 0" type="cylinder" group="1"/>
+        <site name="grip_site_cylinder" pos="0 0 0" size="0.005 10" rgba="0 1 0 0.3" type="cylinder" group="1"/>
+      </body>
+
+      <!-- Both finger bodies sit at the source URDF's joint origin (0, 0, 0.099) with the
+           finger mesh in its own unrotated frame, so every number below is read straight off
+           that mesh. Only finger_joint1 is actuated; finger_joint2 is slaved to it by the
+           <equality> constraint below, mirrored by the opposite joint axis. That is the same
+           single motor plus mirror design as the real Hand-E (one linear actuator drives both
+           jaws through a rack), as the source URDF (which uses a <mimic> joint), and as
+           Robotiq85Gripper / YamGripper in this repo.
+           Joint damping / armature / frictionloss are Panda's finger values: the whole point of
+           these variants is to behave like Panda under the same action stream, and the fingers
+           are light enough (38g) that Panda's heavy armature is what keeps the position
+           actuator from ringing. -->
+      <body name="left_finger" pos="0 0 0.099">
+        <!-- box inertia for the 11.0 x 21.2 x 62mm blade+carriage, mass 0.03804kg (URDF) -->
+        <inertial pos="0.003 0 0.02" mass="0.03804" diaginertia="1.4e-5 1.3e-5 1.8e-6"/>
+        <joint name="finger_joint1" pos="0 0 0" type="slide" axis="1 0 0" limited="true"
+               range="0 0.025" damping="100" armature="1.0" frictionloss="1.0"/>
+        <geom name="left_finger_visual" pos="0 0 0" type="mesh" mesh="hande_finger"
+              contype="0" conaffinity="0" group="1" rgba="0.75 0.75 0.75 1"/>
+        <geom name="left_finger_collision" type="box" pos="0.0055 -0.0001 0.016775"
+              size="0.0055 0.0106 0.010775" group="0" rgba="0.6 0.6 0.6 1"
+              solref="0.02 1" friction="1 0.005 0.0001" condim="4"/>
+        <geom name="left_fingerpad_collision" type="box" pos="0.0055 -0.0001 0.03755"
+              size="0.0055 0.0106 0.010" group="0" rgba="0.4 0.4 0.4 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+      <body name="right_finger" pos="0 0 0.099">
+        <inertial pos="-0.003 0 0.02" mass="0.03804" diaginertia="1.4e-5 1.3e-5 1.8e-6"/>
+        <joint name="finger_joint2" pos="0 0 0" type="slide" axis="-1 0 0" limited="true"
+               range="0 0.025" damping="100" armature="1.0" frictionloss="1.0"/>
+        <!-- quat "0 0 0 1" = 180deg about z, the source URDF's rpy for the right finger link -->
+        <geom name="right_finger_visual" pos="0 0 0" quat="0 0 0 1" type="mesh" mesh="hande_finger"
+              contype="0" conaffinity="0" group="1" rgba="0.75 0.75 0.75 1"/>
+        <geom name="right_finger_collision" type="box" pos="-0.0055 0.0001 0.016775"
+              size="0.0055 0.0106 0.010775" group="0" rgba="0.6 0.6 0.6 1"
+              solref="0.02 1" friction="1 0.005 0.0001" condim="4"/>
+        <geom name="right_fingerpad_collision" type="box" pos="-0.0055 0.0001 0.03755"
+              size="0.0055 0.0106 0.010" group="0" rgba="0.4 0.4 0.4 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- finger_joint2 == finger_joint1 (the axes are already mirrored, so equal joint values mean
+       symmetric jaw travel). This is what keeps the gripper 1 DoF with a single actuator. -->
+  <equality>
+    <joint joint1="finger_joint1" joint2="finger_joint2" polycoef="0 1 0 0 0"/>
+  </equality>
+
+  <contact>
+    <exclude body1="right_gripper" body2="left_finger"/>
+    <exclude body1="right_gripper" body2="right_finger"/>
+    <!-- at full close the two pad boxes meet exactly at x=0; without this they would generate a
+         persistent contact and fight the position actuator -->
+    <exclude body1="left_finger" body2="right_finger"/>
+  </contact>
+
+  <actuator>
+    <!-- ctrlrange is the joint range: 0 == closed, 0.025 == open (jaw width 2x this). kp and
+         forcerange match PandaGripper's finger actuators; the real Hand-E is stronger (60..130N
+         grip force, URDF effort limit 130N), but replay is calibrated against Panda's contact
+         behaviour, and 20N already saturates well before the nut slips. -->
+    <position ctrllimited="true" ctrlrange="0 0.025" joint="finger_joint1" kp="1000"
+              name="gripper_finger_joint1" forcelimited="true" forcerange="-20 20"/>
+  </actuator>
+
+  <sensor>
+    <force name="force_ee" site="ft_frame"/>
+    <torque name="torque_ee" site="ft_frame"/>
+  </sensor>
+</mujoco>

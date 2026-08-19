@@ -10,6 +10,15 @@
      Only finger_joint1 is actuated; finger_joint2 is slaved to it by the equality constraint
      below (same pattern as Robotiq85Gripper's single-motor plus mirrored-joint design).
 
+     CONTACT GEOMETRY: the finger STLs are visual-only and each jaw's contact is a single box
+     pad. MuJoCo collides a mesh by its CONVEX HULL, and the YAM jaw blade is a thin, curved,
+     L-shaped plate whose hull is a solid wedge filling the whole space between the two fingers:
+     measured (mimicgen.scripts.measure_gripper_geometry) the hulls left a 4mm jaw opening at
+     full open and interpenetrated by 75mm when closed, versus a real stroke of 2x39.6mm =
+     ~79mm. Nothing could be grasped. The box pads are placed on the blades' real inner faces
+     (profiled from the mesh vertices), so the jaw opens the full 79mm (within 1mm of Panda's
+     ~80mm) and closes to zero.
+
      Palm housing geom is visual-only (contype/conaffinity 0) for this first pass; the source
      file left it collidable by default, but we don't yet have a simplified collision proxy for
      it (c.f. Panda's hand_collision vs hand_visual split), so leaving it collidable risked noisy
@@ -34,20 +43,36 @@
   </asset>
 
   <worldbody>
-    <body name="right_gripper" pos="0 0 0" quat="1 0 0 0">
+    <!-- quat: 180deg about x. The source model's gripper body grows along its own -z, but
+         robosuite mounts a gripper body directly on the arm flange frame, whose +z points AWAY
+         from the wrist (PandaGripper, Robotiq85/140 and XArm7Gripper all grow along +z here).
+         Left unrotated, the whole YAM gripper pointed back into the wrist, and the OSC could
+         only satisfy a replayed Panda grasp orientation by flipping the entire forearm. -->
+    <body name="right_gripper" pos="0 0 0" quat="0 1 0 0">
       <site name="ft_frame" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 1" type="sphere" group="1"/>
       <inertial pos="0 0 -0.027" quat="0.5 0.5 -0.5 -0.5" mass="0.45" diaginertia="0.0005 0.0004 0.0003"/>
       <geom pos="0.164101 0 0.110597" quat="0.5 0.5 -0.5 -0.5" type="mesh" rgba="1 0.6 0 1"
             mesh="gripper_body" contype="0" conaffinity="0" group="1" name="gripper_visual"/>
 
-      <!-- eef z placement (-0.13) verified against the actual world-frame AABB of the finger
-           collision meshes after loading this file in MuJoCo (mj_forward): both fingers' mesh
-           extent spans roughly z=[-0.147,-0.053] in this frame, so -0.13 sits near their tip,
-           within the overlap region where contact happens. The source file's own grasp_site
-           (pos 0 0 -0.1347) is explicitly flagged in its comments as an unverified value carried
-           over from a different gripper variant; it coincidentally falls in the same range,
-           which is corroborating but was not taken on faith, since -0.13 was derived independently. -->
-      <body name="eef" pos="0 0 -0.13" quat="1 0 0 0">
+      <!-- eef pose, i.e. the frame the OSC controller commands during cross-embodiment replay.
+           Both the position and the orientation are set so this gripper presents the SAME
+           grasp frame convention as PandaGripper, which is what makes replaying Panda's
+           recorded absolute-pose actions meaningful at all. Measured with
+           `python -m mimicgen.scripts.measure_gripper_geometry` against PandaGripper:
+
+             position  the jaw blades are a flat pair centred at x=+0.031 in this body's frame
+                       (NOT x=0; the source file's own grasp_site, pos "0 0 -0.1347", is
+                       flagged in its comments as an unverified value carried over from another
+                       gripper variant, and sits ~3cm laterally off the actual jaws). z=-0.13 is
+                       the blade mid-height.
+             quat      180deg about (1,1,0)/sqrt(2), which maps this body's -z (the approach
+                       direction, palm to fingertip) onto the site's +z and the jaw closing
+                       direction onto the site's +-x, Panda's convention on both counts. Before
+                       this, the site's +z pointed backwards into the wrist, so tracking a
+                       replayed Panda orientation flipped the whole gripper 180deg and the
+                       fingers ended up pointing away from the table (0/50 success, 0 grasp
+                       contacts, 0.14m OSC tracking error). -->
+      <body name="eef" pos="0.040 0 -0.1315" quat="0 0.7071068 0.7071068 0">
         <site name="grip_site" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 0.5" type="sphere" group="1"/>
         <site name="ee" pos="0 0 0" size="0.005 0.005 0.005" rgba="0 0 0 0" type="sphere" group="1"/>
         <site name="ee_x" pos="0.1 0 0" size="0.005 .1" quat="0.707105 0 0.707108 0" rgba="1 0 0 0" type="cylinder" group="1"/>
@@ -61,14 +86,20 @@
         <joint name="finger_joint1" pos="0 0 0" type="slide" axis="1 0 0" range="0 0.039574"
                damping="10" armature="0.01" frictionloss="0.5" actuatorfrcrange="-20 20"/>
         <geom pos="0.03495 0.171097 -0.203301" quat="1 0 0 0" type="mesh" rgba="0.74902 0.74902 0.74902 1"
-              mesh="tip_left" name="left_finger_collision" solref="0.01 0.5" friction="2 0.05 0.0001" condim="4"/>
+              mesh="tip_left" name="left_finger_visual" contype="0" conaffinity="0" group="1"/>
+        <geom name="left_fingerpad_collision" type="box" pos="0.0395 -0.071 -0.0792"
+              quat="0.5 -0.5 0.5 0.5" size="0.011 0.0025 0.011" rgba="0.4 0.4 0.4 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
       </body>
       <body name="tip_right" pos="0.0392 -0.037 -0.0605" quat="0.5 0.5 -0.5 -0.5">
         <inertial pos="-0.03 -0.04 0.039" mass="0.075" diaginertia="6e-5 6e-5 3e-5"/>
         <joint name="finger_joint2" pos="0 0 0" type="slide" axis="-1 0 0" range="0 0.039574"
                damping="10" armature="0.01" frictionloss="0.5" actuatorfrcrange="-20 20"/>
         <geom pos="-0.03495 0.171097 -0.124901" quat="1 0 0 0" type="mesh" rgba="0.74902 0.74902 0.74902 1"
-              mesh="tip_right" name="right_finger_collision" solref="0.01 0.5" friction="2 0.05 0.0001" condim="4"/>
+              mesh="tip_right" name="right_finger_visual" contype="0" conaffinity="0" group="1"/>
+        <geom name="right_fingerpad_collision" type="box" pos="-0.0395 -0.071 -0.0008"
+              quat="0.5 -0.5 0.5 0.5" size="0.011 0.0025 0.011" rgba="0.4 0.4 0.4 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
       </body>
     </body>
   </worldbody>

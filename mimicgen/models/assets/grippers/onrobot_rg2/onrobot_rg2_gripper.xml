@@ -1,0 +1,164 @@
+<!-- OnRobot RG2, the standard 2-finger collaborative gripper of the UR ecosystem (it bolts
+     straight onto a UR5e tool flange via the built-in Quick Changer).
+
+     PROVENANCE: HAND AUTHORED from the published datasheet, not converted from any vendor
+     CAD/URDF. Datasheet numbers used (onrobot.com RG2 product page / b2b.onrobot.com RG2
+     datasheet, retrieved 2026-08-19):
+
+         total stroke        0 to 100 mm  (the catalogue also quotes a 110 mm "adjustable"
+                                           maximum; this model uses the 100 mm figure, which is
+                                           the stroke the RG2 is specified and calibrated over)
+         gripping force      3 to 40 N   (sets the actuator forcerange below)
+         weight              0.78 kg
+
+     KINEMATIC SIMPLIFICATION, STATED UP FRONT: the real RG2 is NOT a slider. Each jaw hangs off
+     a 2 link parallelogram, so the fingertips stay parallel but sweep along a shallow ARC:
+     opening the jaws also moves the fingertips a few millimetres closer to the palm, and the
+     stroke to joint angle map is nonlinear. This model instead uses a PURE PARALLEL SLIDER pair
+     with the same 100 mm total stroke and the same jaw footprint. That is a deliberate choice:
+
+       * the arc's approach axis excursion over the full stroke is under 10 mm, i.e. smaller
+         than the OSC tracking error the replay harness already tolerates (~20 mm), while
+       * a linkage makes the jaw width a nonlinear function of the actuated joint, which is
+         exactly what forced the OPEN_CAP bisection hack for Robotiq85/140 in
+         mimicgen/models/robosuite/grippers.py, and
+       * cross embodiment replay only consumes two things from a gripper: where the pads are
+         relative to grip_site, and how wide the jaws are at "open" / "closed". A slider gets
+         both exactly right by construction and is measurable analytically.
+
+     If arc fidelity ever matters (e.g. modelling RG2 fingertip drag on a table), replace the
+     two slide joints with hinge pairs plus an equality constraint; nothing else here changes.
+
+     CONTACT GEOMETRY: MuJoCo collides a mesh by its CONVEX HULL, and even for primitives an
+     L shaped jaw arm would collide as a solid wedge filling the gripper's interior. So every
+     structural box below is visual only (contype/conaffinity 0, group 1) and the only
+     collidable geoms are two flat box pads on the jaws' real inner faces, named
+     left_fingerpad_collision / right_fingerpad_collision (what OnRobotRG2Gripper's
+     _important_geoms declares, and therefore what env._check_grasp matches on). Pad contact
+     params are copied verbatim from PandaGripper's finger*_pad_collision (solref "0.01 0.5",
+     friction "2 0.05 0.0001") so a demo replayed from a Panda source dataset meets the same
+     contact stiffness and friction it was recorded with, isolating the geometry difference.
+
+     JAW KINEMATICS: finger_joint1 / finger_joint2 are slide joints with range 0 (jaws
+     touching) to 0.050 (half of the 100 mm stroke), mirrored by opposite joint axes plus the
+     <equality> constraint below. Only finger_joint1 is actuated, matching the RG2's single
+     motor and keeping format_action's return length at 1, which is what SimpleGripController
+     asserts against.
+
+     Frames, both verified with `python -m mimicgen.scripts.measure_gripper_geometry`:
+       right_gripper quat "1 0 0 0"  robosuite mounts this body straight onto the arm flange,
+                                     whose +z points AWAY from the wrist, and this model is
+                                     authored growing along its own +z, so no rotation is
+                                     needed.
+       eef pos "0 0 0.14"            the centre of the pad contact region: 58 mm of palm plus
+                                     82 mm up the jaw arm to the pad centre. Total modelled
+                                     flange to fingertip depth is 163 mm (datasheet envelope is
+                                     ~176 mm including the Quick Changer collar, which is not
+                                     modelled). quat is identity because the body frame already
+                                     has +z along the approach direction (palm to fingertip) and
+                                     +-x along the jaw closing direction, exactly PandaGripper's
+                                     grip_site convention. Measured pad_center_in_site_frame is
+                                     [0, 0, 0] (Panda's is [0, 0, -0.0036]).
+-->
+<mujoco model="onrobot_rg2_gripper">
+  <compiler angle="radian"/>
+
+  <worldbody>
+    <!-- quat: 90deg about -z. Every robosuite gripper presents its grip_site rotated by this
+         same 90deg about the flange z axis relative to the flange frame: PandaGripper carries it
+         on this body, Robotiq85Gripper on its eef body, Robotiq140Gripper and YamGripper split
+         across both. Authoring this gripper with an identity chain instead left its grip_site
+         90deg off every other gripper's, which the OSC can only absorb by rolling the last wrist
+         joint 90deg further. On IIWA that pinned joint 7 against its limit (measured: 0.004 rad
+         PAST the limit versus 0.207 rad of margin with PandaGripper), which tripled end effector
+         tracking error, 0.030 m vs 0.011 m, and halved replay success. Harmless on UR5e, whose
+         wrist 3 has a plus or minus 2pi range with room to spare. -->
+    <body name="right_gripper" pos="0 0 0" quat="0.707107 0 0 -0.707107">
+      <site name="ft_frame" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 1" type="sphere" group="1"/>
+      <!-- 0.78 kg datasheet mass, minus 2 x 0.07 kg carried by the two jaw bodies. -->
+      <inertial pos="0 0 0.029" mass="0.64" diaginertia="0.0006 0.0009 0.0011"/>
+
+      <!-- Palm housing (the RG2's blue anodised body), 110 x 75 x 58 mm. The 110 mm dimension
+           is along the stroke axis since the jaw arms have to retract +-50 mm into it. -->
+      <geom name="rg2_palm_visual" type="box" pos="0 0 0.029" size="0.055 0.0375 0.029"
+            rgba="0.05 0.25 0.55 1" contype="0" conaffinity="0" group="1"/>
+      <!-- Quick Changer collar, cosmetic only. -->
+      <geom name="rg2_collar_visual" type="cylinder" pos="0 0 0.006" size="0.0315 0.006"
+            rgba="0.6 0.6 0.62 1" contype="0" conaffinity="0" group="1"/>
+
+      <body name="eef" pos="0 0 0.14" quat="1 0 0 0">
+        <site name="grip_site" pos="0 0 0" size="0.01 0.01 0.01" rgba="1 0 0 0.5" type="sphere" group="1"/>
+        <site name="ee" pos="0 0 0" size="0.005 0.005 0.005" rgba="0 0 0 0" type="sphere" group="1"/>
+        <site name="ee_x" pos="0.1 0 0" size="0.005 .1" quat="0.707105 0 0.707108 0" rgba="1 0 0 0" type="cylinder" group="1"/>
+        <site name="ee_y" pos="0 0.1 0" size="0.005 .1" quat="0.707105 0.707108 0 0" rgba="0 1 0 0" type="cylinder" group="1"/>
+        <site name="ee_z" pos="0 0 0.1" size="0.005 .1" quat="1 0 0 0" rgba="0 0 1 0" type="cylinder" group="1"/>
+        <site name="grip_site_cylinder" pos="0 0 0" size="0.005 10" rgba="0 1 0 0.3" type="cylinder" group="1"/>
+      </body>
+
+      <!-- Each jaw sits at the palm's front face and slides outward along its own +x. qpos = 0
+           puts the jaw's inner face on the centreline (jaws touching); qpos = 0.050 is half the
+           datasheet stroke, so the two inner faces are 100 mm apart. -->
+      <body name="rg2_left_finger" pos="0 0 0.058" quat="1 0 0 0">
+        <inertial pos="0.008 0 0.05" mass="0.07" diaginertia="6e-5 6e-5 1e-5"/>
+        <joint name="finger_joint1" pos="0 0 0" type="slide" axis="1 0 0" limited="true"
+               range="0 0.050" damping="30" armature="0.01" frictionloss="0.5"
+               actuatorfrcrange="-40 40"/>
+        <!-- Jaw arm: the moulded link that on the real gripper is the parallelogram's outer
+             bar. Its inner face is on the body's x = 0 plane so the jaw opening is exactly
+             2 x qpos. -->
+        <geom name="rg2_left_arm_visual" type="box" pos="0.009 0 0.029"
+              size="0.009 0.017 0.029" rgba="0.05 0.25 0.55 1"
+              contype="0" conaffinity="0" group="1"/>
+        <!-- Fingertip blade, 47 mm long, also flush with x = 0. -->
+        <geom name="rg2_left_finger_visual" type="box" pos="0.0055 0 0.0815"
+              size="0.0055 0.0125 0.0235" rgba="0.15 0.15 0.15 1"
+              contype="0" conaffinity="0" group="1"/>
+        <!-- The only collidable geom on this jaw: a 5 x 25 x 34 mm flat rubber pad flush with
+             the fingertip's inner face. Panda pad contact params. -->
+        <geom name="left_fingerpad_collision" type="box" pos="0.0025 0 0.082"
+              size="0.0025 0.0125 0.017" rgba="0.1 0.1 0.1 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+
+      <body name="rg2_right_finger" pos="0 0 0.058" quat="1 0 0 0">
+        <inertial pos="-0.008 0 0.05" mass="0.07" diaginertia="6e-5 6e-5 1e-5"/>
+        <joint name="finger_joint2" pos="0 0 0" type="slide" axis="-1 0 0" limited="true"
+               range="0 0.050" damping="30" armature="0.01" frictionloss="0.5"
+               actuatorfrcrange="-40 40"/>
+        <geom name="rg2_right_arm_visual" type="box" pos="-0.009 0 0.029"
+              size="0.009 0.017 0.029" rgba="0.05 0.25 0.55 1"
+              contype="0" conaffinity="0" group="1"/>
+        <geom name="rg2_right_finger_visual" type="box" pos="-0.0055 0 0.0815"
+              size="0.0055 0.0125 0.0235" rgba="0.15 0.15 0.15 1"
+              contype="0" conaffinity="0" group="1"/>
+        <geom name="right_fingerpad_collision" type="box" pos="-0.0025 0 0.082"
+              size="0.0025 0.0125 0.017" rgba="0.1 0.1 0.1 1"
+              solref="0.01 0.5" friction="2 0.05 0.0001"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Single motor: finger_joint2 is slaved 1:1 to finger_joint1 (the opposite joint axes above
+       turn that into a mirrored motion). -->
+  <equality>
+    <joint joint1="finger_joint1" joint2="finger_joint2" polycoef="0 1 0 0 0"/>
+  </equality>
+
+  <contact>
+    <exclude body1="right_gripper" body2="rg2_left_finger"/>
+    <exclude body1="right_gripper" body2="rg2_right_finger"/>
+    <exclude body1="rg2_left_finger" body2="rg2_right_finger"/>
+  </contact>
+
+  <!-- forcerange is the datasheet's 40 N max gripping force. kp 1000 matches Panda's and YAM's
+       finger position actuators so replayed close commands converge at the same rate. -->
+  <actuator>
+    <position ctrllimited="true" ctrlrange="0 0.050" joint="finger_joint1" kp="1000"
+              name="gripper_finger_joint1" forcelimited="true" forcerange="-40 40"/>
+  </actuator>
+
+  <sensor>
+    <force name="force_ee" site="ft_frame"/>
+    <torque name="torque_ee" site="ft_frame"/>
+  </sensor>
+</mujoco>

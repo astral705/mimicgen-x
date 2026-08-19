@@ -159,3 +159,6 @@ mimicgen/scripts/sitecustomize_dir/
 # local debug/sweep render outputs, downloaded wheels
 /outputs/
 *.whl
+
+# MuJoCo writes this next to the cwd on solver warnings
+MUJOCO_LOG.TXT
