@@ -37,7 +37,15 @@ from robosuite.models.grippers.robotiq_140_gripper import Robotiq140Gripper
 
 import mimicgen
 
-XML_ASSETS_BASE_PATH = os.path.join(mimicgen.__path__[0], "models/robosuite/assets")
+# NOTE: this path deliberately does NOT contain a directory component literally named
+# "robosuite". robosuite 1.5.2 installs MujocoEnv.edit_model_xml as a default XML processor that
+# runs on *every* env construction (in 1.4 it only ran when replaying a recorded model XML): it
+# takes each <mesh>/<texture> file path, finds the LAST path component named "robosuite", and
+# re-roots the remainder at robosuite's own package directory. An asset under
+# mimicgen/models/robosuite/assets/... therefore silently becomes
+# <site-packages>/robosuite/assets/... -- which either fails to open (new assets, e.g. the yam
+# gripper meshes) or, worse, resolves to an unrelated robosuite mesh of the same name.
+XML_ASSETS_BASE_PATH = os.path.join(mimicgen.__path__[0], "models/assets")
 
 
 class _CalibratedOpenGripperMixin:
