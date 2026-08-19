@@ -96,11 +96,18 @@ class _CalibratedOpenGripperMixin:
 
 
 class CalibratedRobotiq85Gripper(_CalibratedOpenGripperMixin, Robotiq85Gripper):
-    """Robotiq85 (UR5e's gripper in this repo), open-capped to match Panda's ~87mm open width."""
+    """Robotiq85 (UR5e's gripper in this repo), open-capped to match Panda's ~87mm open width.
+
+    NOTE: the vectors are length 2, not length 1. Robotiq85Gripper.format_action broadcasts its
+    length-1 stored current_action up to the gripper's 2 actuators (`current_action *
+    np.array([1.0, 1.0]) + ...`) on the first call of an episode, and SimpleGripController asserts
+    the formatted action matches its control_dim (= 2 actuators). Returning a length-1 vector here
+    raised "Delta qpos must be equal to the control dimension of the robot! Expected 2, got 1" on
+    the very first env.step, i.e. this variant could not run at all before this fix."""
 
     OPEN_CAP = 0.3008
-    NATIVE_OPEN_VEC = np.array([-1.0])
-    NATIVE_CLOSED_VEC = np.array([1.0])
+    NATIVE_OPEN_VEC = np.array([-1.0, -1.0])
+    NATIVE_CLOSED_VEC = np.array([1.0, 1.0])
 
 
 class CalibratedRobotiq140Gripper(_CalibratedOpenGripperMixin, Robotiq140Gripper):
