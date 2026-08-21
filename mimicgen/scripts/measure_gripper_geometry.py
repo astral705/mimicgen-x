@@ -92,7 +92,7 @@ def _cloud_in_site_frame(sim, geom_names, origin, frame):
     return (np.concatenate(pts, axis=0) - origin).dot(frame)
 
 
-def _saturate(env, gripper_action, steps):
+def saturate_gripper(env, gripper_action, steps):
     """Hold one gripper action until the gripper stops moving (the same rate-integrated path
     datagen's own -1/+1 gripper actions take, so this reports the openness replay really reaches)."""
     action = np.zeros(env.action_dim)
@@ -101,7 +101,12 @@ def _saturate(env, gripper_action, steps):
         env.step(action)
 
 
-def _measure_state(env, origin, frame, gripper, approach_sign):
+def measure_state(env, origin, frame, gripper, sign):
+    """Grasp geometry of the gripper's current state, in the grip_site frame @origin/@frame.
+
+    @sign is the approach-axis sign from @approach_sign; every "reach" below is signed so that
+    +ve always means "toward the fingertips", whichever way the site's +z happens to point.
+    """
     sim = env.sim
     important = gripper.important_geoms
 
@@ -118,7 +123,7 @@ def _measure_state(env, origin, frame, gripper, approach_sign):
     pads = np.concatenate([left, right], axis=0)
 
     # signed approach coordinate: +ve is always "toward the fingertips"
-    reach = pads[:, 2] * approach_sign
+    reach = pads[:, 2] * sign
     return dict(
         closing_axis="xyz"[axis],
         jaw_width=float(hi[:, axis].min() - lo[:, axis].max()),
@@ -127,10 +132,28 @@ def _measure_state(env, origin, frame, gripper, approach_sign):
         pad_far=float(reach.max()),
         pad_near=float(reach.min()),
         pad_center=float(reach.mean()),
-        finger_far=float((fingers[:, 2] * approach_sign).max()),
+        finger_far=float((fingers[:, 2] * sign).max()),
         # lateral offset of the grasp center off the tool axis (0 for a symmetric gripper)
         contact_center_off_axis=float(0.5 * (hi[:, axis].min() + lo[:, axis].max())),
     )
+
+
+def approach_sign(env, robot):
+    """Which way the grip_site's +z points, as +1 or -1.
+
+    +1 means the site's +z runs from the arm mount toward the fingers, so a positive TCP offset
+    moves the frame toward the fingertips. Every robosuite gripper XML happens to put the site
+    in front of the mount, but that is a convention nothing enforces, so resolve it from
+    geometry instead of assuming it.
+    """
+    sim = env.sim
+    site_id = sim.model.site_name2id(get_eef_site_name(robot))
+    mount_id = sim.model.body_name2id(robot.robot_model.eef_name["right"])
+    to_site = sim.data.site_xpos[site_id] - sim.data.body_xpos[mount_id]
+    sign = float(np.sign(to_site.dot(sim.data.site_xmat[site_id].reshape(3, 3)[:, 2])))
+    assert sign != 0.0, "{}: site lies in the mount's xy plane".format(
+        type(robot.gripper["right"]).__name__)
+    return sign
 
 
 def measure(gripper_name, arm="Panda", steps=100, in_eef_frame=False):
@@ -151,23 +174,16 @@ def measure(gripper_name, arm="Panda", steps=100, in_eef_frame=False):
         robot = env.robots[0]
         gripper = robot.gripper["right"]
         site_id = env.sim.model.site_name2id(get_eef_site_name(robot))
-
-        # Establish which way the site's +z points. Every robosuite gripper XML happens to put
-        # the site in front of the arm mount, but that is a convention nothing enforces, so
-        # resolve it from geometry instead of assuming it.
-        mount_id = env.sim.model.body_name2id(robot.robot_model.eef_name["right"])
-        to_site = env.sim.data.site_xpos[site_id] - env.sim.data.body_xpos[mount_id]
-        approach_sign = float(np.sign(to_site.dot(env.sim.data.site_xmat[site_id].reshape(3, 3)[:, 2])))
-        assert approach_sign != 0.0, "{}: site lies in the mount's xy plane".format(gripper_name)
+        sign = approach_sign(env, robot)
 
         interface = None
         if in_eef_frame:
             from mimicgen.env_interfaces.robosuite import RobosuiteInterface
             interface = RobosuiteInterface(env=env)
 
-        report = {"gripper": gripper_name, "approach_sign": approach_sign}
+        report = {"gripper": gripper_name, "approach_sign": sign}
         for label, gripper_action in (("open", -1.0), ("closed", 1.0)):
-            _saturate(env, gripper_action, steps)
+            saturate_gripper(env, gripper_action, steps)
             if interface is not None:
                 pose = interface.get_robot_eef_pose()
                 origin, frame = pose[:3, 3].copy(), pose[:3, :3].copy()
@@ -175,7 +191,7 @@ def measure(gripper_name, arm="Panda", steps=100, in_eef_frame=False):
                 origin = env.sim.data.site_xpos[site_id].copy()
                 # site -> world, so world -> site is a right-multiply by this
                 frame = env.sim.data.site_xmat[site_id].reshape(3, 3).copy()
-            report[label] = _measure_state(env, origin, frame, gripper, approach_sign)
+            report[label] = measure_state(env, origin, frame, gripper, sign)
         return report
     finally:
         env.close()
