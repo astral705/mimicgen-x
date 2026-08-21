@@ -5,11 +5,15 @@ data generation. The screen is **open-loop replay of the Panda source demos' abs
 actions** on the target embodiment, scored by task success over 50 demos.
 
 - Task / source: `NutAssemblySquare`, `Panda_source_199.hdf5`, demos 0–49.
-- Harness: `mimicgen/scripts/replay_panda_actions.py`.
+- Harness: `mimicgen/scripts/replay_panda_actions.py`. §1–§8 are all open-loop replay; **§9 repeats
+  the screen on the real MimicGen generation path** (`generate_dataset.py`).
+- Data generation: `mimicgen/scripts/generate_dataset.py` (§9).
 - Geometry instrument: `mimicgen/scripts/measure_gripper_geometry.py`.
 - Fingertip (TCP) alignment: `mimicgen/env_interfaces/transform.py`, exercised here via
   `--tcp-align` (§3).
-- Runtime: robosuite 1.5.2 / mujoco 3.3.7 / numpy 1.26.4, `.venv` in the repo root.
+- Runtime: robosuite 1.5.2 / mujoco 3.3.7 / numpy 1.26.4, `.venv` in the repo root. Replay needs
+  only robosuite; **generation additionally needs `robomimic`** (git master / 0.5.0) and torch —
+  see §9.4.
 
 Why this screen is meaningful: the source dataset's controller is `OSC_POSE` with
 `input_type: absolute, input_ref_frame: world`, so every recorded action is
@@ -398,6 +402,145 @@ Checklist for adding another gripper, in the order that catches problems soonest
   translate and rotate as the jaw closes, so one constant is a poor model of the whole stroke —
   which is exactly where `--tcp-align` fails to help (Robotiq140, §3.2). A linkage-aware
   (openness-dependent) offset would be the fix if those grippers ever matter.
-- `--tcp-align` here is validated only for **open-loop replay**. The same offsets feed
-  `RobosuiteInterface` for actual MimicGen generation, where the object-centric retargeting
-  should make them matter *more*, not less — but that has not been measured yet.
+- Everything in §1–§7 is **open-loop replay**, not MimicGen generation. §9 repeats the screen on the
+  real datagen path: the ranking survives, but the *size* of the fingertip-alignment effect does
+  not — it is much larger there.
+
+---
+
+## 9. The real generation path
+
+Everything above is open-loop replay of one fixed action stream. This section repeats the screen
+on **MimicGen data generation** (`mimicgen/scripts/generate_dataset.py`): objects are re-placed at
+random each attempt, each subtask's source segment is retargeted relative to the *new* object
+pose, and the arm executes the retargeted waypoints closed-loop. That is the path that actually
+produces datasets, and it exercises the TCP transform where it belongs — inside
+`RobosuiteInterface`, not as a post-hoc shift of a recorded action array.
+
+**Protocol.** Task `NutAssemblySquare`, the same 50 Panda source demos (demos 0–49 of
+`Panda_source_199.hdf5`) prepared with `MG_ABS_ACTION=1` (the source's OSC is
+`input_type: absolute`, so `action_to_target_pose` must not difference it). Config is the stock
+`mimicgen/exps/templates/robosuite/square.json` task spec — `action_noise 0.05`,
+`num_interpolation_steps 5`, `playback_stretch 1`. `num_trials=50`, `guarantee=false`, so the
+denominator is 50 *attempts* and the number below is the **raw yield**, not a
+retry-until-success rate. No `MG_FIX_PLACEMENT`, no paired retry, no time-dilated source, no
+verification gate. Three seeds per cell where noted.
+
+### 9.1 Result: the recommended recipe
+
+`MG_TCP_ALIGN=1`, OSC `kp=500` (via `env_meta_update_kwargs`), `MG_GRIP_FRICTION_SCALE=5`,
+plus `MG_GRIP_ACTUATOR_KP=3000` for YamGripper. No torsion, no condim override, no open-cap.
+
+| Robot | Gripper | seed 1 | seed 2 | seed 3 | **mean** |
+|---|---|---:|---:|---:|---:|
+| IIWA | PandaGripper | 100% | 100% | 100% | **100.0%** |
+| IIWA | YamGripper | 82% | 86% | 88% | **85.3%** |
+| IIWA | RobotiqHandEGripper | 94% | 92% | 88% | **91.3%** |
+| IIWA | WSG50Gripper | 94% | 94% | 90% | **92.7%** |
+| IIWA | OnRobotRG2Gripper | 88% | 88% | 88% | **88.0%** |
+| UR5e | PandaGripper | 100% | 100% | 100% | **100.0%** |
+| UR5e | YamGripper | 98% | 98% | 100% | **98.7%** |
+| UR5e | RobotiqHandEGripper | 98% | 98% | 100% | **98.7%** |
+| UR5e | WSG50Gripper | 96% | 98% | 98% | **97.3%** |
+| UR5e | OnRobotRG2Gripper | 96% | 94% | 98% | **96.0%** |
+| Panda | PandaGripper (same-embodiment reference) | 88% | 96% | 100% | **94.7%** |
+
+The same-embodiment reference is the number to compare against, not 100%: MimicGen re-places the
+nut every attempt, so even Panda→Panda loses attempts. Every true parallel jaw on UR5e is at that
+reference; on IIWA they sit 2–9 points below it.
+
+### 9.2 Ablation (seed 1, 50 attempts each)
+
+`A` = stock (source `kp=150`, stock contacts, no alignment). `B` = alignment only.
+`C` = `kp500` + friction ×5, no alignment. `D` = C + alignment.
+
+| Robot | Gripper | A stock | B align only | C kp500+fr5 | D C+align | D−C |
+|---|---|---:|---:|---:|---:|---:|
+| IIWA | PandaGripper | 92% | 94% | 100% | 100% | 0 |
+| IIWA | YamGripper | 8% | 20% | 92% | 82% | −10 |
+| IIWA | RobotiqHandEGripper | 12% | 16% | 96% | 94% | −2 |
+| IIWA | WSG50Gripper | 10% | 20% | 50% | **94%** | **+44** |
+| IIWA | OnRobotRG2Gripper | 12% | 16% | 38% | **88%** | **+50** |
+| IIWA | Robotiq85Gripper (4-bar) | 10% | 8% | 46% | 68% | +22 |
+| IIWA | Robotiq140Gripper (4-bar) | 10% | 16% | 38% | 42% | +4 |
+| UR5e | PandaGripper | 94% | 94% | 100% | 100% | 0 |
+| UR5e | YamGripper | 16% | 50% | 100% | 98% | −2 |
+| UR5e | RobotiqHandEGripper | 24% | 28% | 98% | 98% | 0 |
+| UR5e | WSG50Gripper | 12% | 28% | 62% | **96%** | **+34** |
+| UR5e | OnRobotRG2Gripper | 6% | 22% | 52% | **96%** | **+44** |
+| UR5e | Robotiq85Gripper (4-bar) | 8% | 16% | 36% | 64% | +28 |
+| UR5e | Robotiq140Gripper (4-bar) | 0% | 2% | 56% | 26% | −30 |
+
+Mean D−C over the eight non-Panda true-parallel cells: **+19.8 points**.
+
+**Fingertip alignment matters more here than in replay, not less.** §3.2 had to drop to a
+deliberately under-tuned operating point to see the effect at all, because at the tuned point
+replay was already at ceiling (98.1% vs 98.4%). In generation the effect is visible *at the tuned
+point*: WSG-50 and RG2 gain +34 to +50 points. The reason is structural. Replay commands one
+fixed absolute trajectory, so a TCP error only shifts where along the jaw the nut ends up.
+Generation re-derives every target from `X*_tgt = T_obj' · T_obj⁻¹ · X_src`, so the same constant
+error is re-applied against a *freshly randomised* object pose in every subtask of every attempt —
+it stops being a fixed depth bias and becomes an approach-pose error that the object-centric
+transform propagates into the grasp and the insert. This confirms, with the sign and roughly the
+magnitude expected, the hypothesis previously recorded as an untested known limit in §8.
+
+The rest of §3.2 reproduces: the gain still tracks offset magnitude (Yam 6.6 mm and Hand-E 5.6 mm
+are inside the noise — IIWA Yam's −10 is one C seed against a D spread of 82/86/88), and
+Robotiq140 is still the one gripper alignment actively hurts.
+
+### 9.3 The four-bar Robotiqs need their full recipe
+
+Column `D` above is the parallel-jaw recipe applied to a linkage gripper, which is not what §1
+recommends for them. With their own tuned configs — which add `MG_GRIP_TORSION_SCALE=100` and
+`MG_GRIP_OPEN_CAP`:
+
+| Robot | Gripper | config | s1 | s2 | s3 | **mean** | align off |
+|---|---|---|---:|---:|---:|---:|---:|
+| IIWA | Robotiq85Gripper | kp300 fr3 tor100 cap0.30 | 100% | 94% | 98% | **97.3%** | 100% |
+| UR5e | Robotiq85Gripper | kp300 fr3 tor100 cap0.30 | 96% | 98% | 100% | **98.0%** | 96% |
+| IIWA | Robotiq140Gripper | kp700 fr5 tor100 cap0.3438 | 86% | 68% | 80% | **78.0%** | 88% |
+| UR5e | Robotiq140Gripper | kp500 fr3 tor100 cap0.3438 | 70% | 90% | 72% | **77.3%** | 78% |
+
+Same conclusion as §6: torsional contact is still required for the linkage grippers and
+alignment does not replace it (dropping torsion + cap costs Robotiq85 ~30 points, Robotiq140
+~35). Robotiq140 also carries a seed-to-seed spread of ±10 points that no parallel jaw shows,
+which is what a constant open-state offset against a stroke-varying grasp centre (§3.2, 8.4 mm)
+should look like once placements are randomised.
+
+### 9.4 What had to be fixed to run this at all
+
+| # | Problem | Effect | Fix |
+|---|---|---|---|
+| 1 | `RobomimicUtils.create_env` validated `gripper` against a hardcoded literal list | `AssertionError` on `WSG50Gripper` / `OnRobotRG2Gripper` / `RobotiqHandEGripper` / the Calibrated variants — the four grippers §1 recommends could not be used for generation at all, only for replay | validate against the live `GRIPPER_MAPPING` instead (`mimicgen/utils/robomimic_utils.py`) |
+| 2 | No generation-side equivalent of `--open-cap` | the two Robotiqs could not be run under their own §1 config; without the cap Robotiq140 sits ~8–16 points lower | `MG_GRIP_OPEN_CAP`, a direct port of `replay_panda_actions.apply_open_cap` (runtime-measured saturation points, no per-gripper sign convention) |
+| 3 | `MG_FileUtils.write_demo_to_hdf5` named each per-episode file `date_..._time_%H_%M_%S` — one-second resolution — and opened it with `h5py.File(path, "w")` | two successes landing in the same second silently **overwrote** each other, so `merge_all_hdf5` produced fewer demos than were generated (observed: 8 and 9 demos from runs that reported 10 successes). Easy to hit whenever generation is fast — low-dim obs, no video, short task. The success *rates* in §9.1–§9.3 are unaffected (counted in memory, not read back from the file), but any dataset previously generated from this repo may hold fewer demos than its `important_stats.json` claims | microsecond resolution plus a `_<n>` uniquifier when the path already exists (`mimicgen/utils/file_utils.py`) |
+| 4 | `MG_TCP_ALIGN` silently changed every generated action with nothing in the run log | an aligned and an unaligned run were indistinguishable after the fact | `[TCP-ALIGN]` line printed next to `[GRIP-PHYS]` / `[GRIP-KP]` |
+| 5 | `robomimic` was not installed in the repo `.venv` | the replay harness needs only robosuite, so the venv had drifted to replay-only and `generate_dataset.py` could not import | `robomimic` @ git master (0.5.0) + CPU torch/torchvision; `numpy` stays pinned at 1.26.4, robosuite at 1.5.2 |
+
+Bug 3 is the one worth propagating upstream: it is not cross-embodiment-specific and it fails
+silently in the direction of *losing data*.
+
+Reproduce one cell:
+
+```bash
+MUJOCO_GL=egl MG_TCP_ALIGN=1 MG_GRIP_FRICTION_SCALE=5 \
+  .venv/bin/python mimicgen/scripts/generate_dataset.py --config <cfg>.json --auto-remove-exp
+# cfg: task.robot=UR5e, task.gripper=WSG50Gripper, generation.num_trials=50, guarantee=false,
+#      task.env_meta_update_kwargs.env_kwargs.controller_configs.body_parts.right.kp=500
+```
+
+### 9.5 Caveats
+
+- One task, one source dataset, 50 source demos, as in §1. `num_trials=50` gives a standard error
+  of about ±7 points at 50% success and ±3 at 95%, which is why every headline row here is three
+  seeds.
+- Column `A` is measured with the *current* code, so it is not a historical baseline for the
+  grippers that received model fixes (§5). It is directly comparable for the native Robotiq85/140,
+  which none of those fixes touched — and it still reads 10% / 10% on IIWA. None of the lift in
+  this table comes from the baseline moving.
+- `--hold-steps` has no analogue here: generation holds the final pose and re-checks success on
+  its own (see the settling fix in `data_generator.py`), so the two screens' success criteria are
+  close but not identical.
+- Not measured: whether the aligned datasets train better, only whether they generate. Alignment
+  changes the recorded actions of every non-Panda embodiment, so an aligned and an unaligned
+  dataset are not interchangeable for policy learning.
