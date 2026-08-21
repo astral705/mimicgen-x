@@ -26,6 +26,7 @@ from robomimic.utils.file_utils import url_is_alive
 
 import mimicgen
 from mimicgen.datagen.datagen_info import DatagenInfo
+from mimicgen.utils import run_meta as MG_RunMeta
 
 
 def write_json(json_dic, json_path):
@@ -231,6 +232,7 @@ def write_demo_to_hdf5(
     actions,
     src_demo_inds=None,
     src_demo_labels=None,
+    run_meta=None,
 ):
     """
     Helper function to write demonstration to an hdf5 file (robomimic format) in a folder. It will be 
@@ -246,6 +248,11 @@ def write_demo_to_hdf5(
         actions (np.array): actions per timestep
         src_demo_inds (list or None): if provided, list of selected source demonstration indices for each subtask
         src_demo_labels (np.array or None): same as @src_demo_inds, but repeated to have a label for each timestep of the trajectory
+        run_meta (dict or None): run provenance to record alongside the data (see
+            mimicgen/utils/run_meta.py). Everything that changes the generated data but is absent
+            from @env's serialization lives here -- the gripper physics overrides and the TCP
+            frame convention in particular -- so a consumer can rebuild the same world instead of
+            silently evaluating against a different one.
     """
 
     # name hdf5 based on timestamp. Resolution must be sub-second: the name is the ONLY thing
@@ -312,6 +319,8 @@ def write_demo_to_hdf5(
     # global metadata
     data_grp.attrs["total"] = actions.shape[0]
     data_grp.attrs["env_args"] = json.dumps(env.serialize(), indent=4) # environment info
+    if run_meta is not None:
+        data_grp.attrs[MG_RunMeta.ATTR_KEY] = MG_RunMeta.to_json(run_meta)
     data_writer.close()
 
 
@@ -360,6 +369,10 @@ def merge_all_hdf5(
     f_new_grp = f_new.create_group("data")
 
     env_meta_str = None
+    # the per-episode files carry the run provenance too; without this it would be dropped at
+    # merge time and the finished dataset -- the only file anyone actually consumes -- would be
+    # left describing nothing but env_args again.
+    run_meta_str = None
     total = 0
     if return_horizons:
         horizons = []
@@ -373,9 +386,13 @@ def merge_all_hdf5(
             total += f["data"].attrs["total"]
             if env_meta_str is None:
                 env_meta_str = f["data"].attrs["env_args"]
+            if run_meta_str is None:
+                run_meta_str = f["data"].attrs.get(MG_RunMeta.ATTR_KEY)
 
     f_new["data"].attrs["total"] = total
     f_new["data"].attrs["env_args"] = env_meta_str if env_meta_str is not None else ""
+    if run_meta_str is not None:
+        f_new["data"].attrs[MG_RunMeta.ATTR_KEY] = run_meta_str
     f_new.close()
 
     if delete_folder:
