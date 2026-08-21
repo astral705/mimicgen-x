@@ -648,3 +648,95 @@ np.linalg.norm(a, axis=1).mean(), np.linalg.norm(j, axis=1).mean()
   kp up to fix, and §10.1 is the check that it has not grown enough to cost successes.
 - Not measured: whether smoother demonstrations train better policies. The claim here is only that
   they cost nothing to generate.
+
+---
+
+## 11. Making a generated dataset self-describing
+
+Everything above measures how well a combination *generates*. This section is about what the
+resulting hdf5 does and does not say about itself, which is what decides whether the numbers
+survive contact with training and evaluation.
+
+### 11.1 The problem: `env_args` is not the premise
+
+A generated `demo.hdf5` records `data.attrs["env_args"]` — what robosuite was *asked* to build.
+Three things that change the data were not in it:
+
+| Not recorded | How it changes the data | How it failed |
+|---|---|---|
+| `MG_GRIP_*` (§6, §9.4 #2) | mutates the live MuJoCo model *after* construction — friction, actuator force/kp, open-width cap | robomimic's rollout evaluation rebuilds the env from `env_args`, so a policy trained on friction ×5 data is evaluated at friction ×1. Rebuilding succeeds; it just yields a different physical world |
+| `MG_TCP_ALIGN` (§3) | changes every generated action for a non-Panda gripper | an aligned and an unaligned dataset were indistinguishable after the fact, and §9.5 already notes they are not interchangeable for policy learning |
+| `GRIPPER_TCP_OFFSET` | the offsets are *measured* from the gripper XMLs | a dataset is only interpretable against the table that was live when it ran; editing an asset or re-measuring silently re-interprets old data |
+
+The symptom was visible in the tooling: `verify_demos.py` took the physics premise as CLI flags
+with a docstring saying "must match generation". Nothing checked that it did.
+
+### 11.2 What was added
+
+`mimicgen/utils/grip_physics.py` — the `MG_GRIP_*` knobs as a serialisable spec plus an `apply`
+that any consumer can call, moved out of `generate_dataset.py` so there is one implementation
+rather than a generation copy and a replay copy.
+
+`mimicgen/utils/run_meta.py` — a JSON blob under `data.attrs["mg_run_meta"]` holding the physics
+spec, the TCP alignment state and the **full offset table**, the raw `MG_*` environment, the
+source dataset path and demo keys, the seed / trial count / task / robot / gripper, the git commit
+(with a dirty flag), and the robosuite / mujoco / numpy / robomimic versions. Consumers call
+`from_hdf5` then `restore_env`; `check_tcp_offsets` raises if the live table has drifted from the
+recorded one.
+
+`MG_FileUtils.write_demo_to_hdf5` writes it, and **`merge_all_hdf5` propagates it** — that second
+half is not optional. The merge previously carried only `total` and `env_args` onto the merged
+file, so anything written per-episode would have been dropped from the one file anyone consumes.
+
+`verify_demos.py` now takes both the physics and the frame premise from the dataset instead of
+from flags. `--fric` / `--torsion` remain as overrides, which is the only option for datasets
+generated before this existed.
+
+```
+$ python mimicgen/scripts/verify_demos.py --file <dataset>/demo.hdf5 --mode abs --gate 1
+[VERIFY] physics: friction_scale=5
+[VERIFY] tcp_align: True (from dataset)
+[GRIP-PHYS] force x1 on 1 actuators, friction x5 torsion x1 on 6 geoms
+VERIFY demo_0 PASS
+VERIFY demo_1 PASS
+VERIFY_SUMMARY 2/2 pass (mode=abs gate=1)
+```
+
+No flags. Before this change the same command replayed against stock physics and an identity TCP
+transform, and reported `0/2 pass`.
+
+### 11.3 Two latent traps found while wiring it up
+
+**`MG_GRIP_TORSION_SCALE` alone was a no-op.** The old block was guarded by
+`if MG_GRIP_FORCE_SCALE or MG_GRIP_FRICTION_SCALE`, so setting torsion by itself changed nothing
+and said nothing. No configuration in §1–§10 hit it — every tuned linkage recipe sets `fr`
+alongside `tor` — but once the spec is *recorded*, a silently-ignored knob makes the metadata lie
+about the physics. The guard now fires on any of the three.
+
+**`MG_ABS_ACTION=1` during generation corrupts `datagen_info/target_pose`.** It belongs to source
+preparation (§9: the Panda demos' OSC is `input_type: absolute`, so `action_to_target_pose` must
+not difference them). Generation is the opposite case — `RobomimicUtils.create_env` forces the
+target controller to `delta`, so the actions passed to `get_datagen_info` are normalised deltas,
+and reading them as absolute poses fills `datagen_info/target_pose` with values in [-1, 1]. The
+run still generates and scores normally; only an absolute-mode replay reveals it. Generation now
+prints a banner warning when it sees the variable set. It is a warning rather than an error
+because it changes only a recorded field, not the trajectories — the demos themselves are fine.
+
+### 11.4 What this does not fix
+
+- **Datasets generated before this commit carry none of it.** Their premise has to come from the
+  run log, and combined with §9.4 #3 (per-episode files could overwrite each other at one-second
+  resolution) they should be regenerated rather than trusted.
+- **`replay_tcp_cross_embodiment.py` still drives the target's raw `grip_site`** with source poses
+  that are in the TCP frame — it never applies `T_tgt⁻¹`, so that path does raw-site-to-raw-site
+  alignment regardless of `MG_TCP_ALIGN`. It bypasses `RobosuiteInterface` entirely, which is why
+  the transform's two hooks never see it. Unused by §9's generation path; fix it before using it
+  to produce data.
+- **`prepare_src_dataset.py` does not record the frame either.** `datagen_info/eef_pose` and
+  `target_pose` in a *source* dataset are written in whichever frame `MG_TCP_ALIGN` selected. It
+  is invisible today because the source is Panda, whose offset is 0 by construction; preparing a
+  source on any other embodiment would make the same file mean two different things.
+- **Model-side frame handling is a separate concern.** Alignment at generation time decides where
+  the fingers physically go; it does not make the *recorded observations* comparable across
+  embodiments — `robot0_eef_pos` is still each gripper's own `grip_site`. That transform belongs
+  in the training/inference wrapper, on top of these datasets, and is not part of this section.
