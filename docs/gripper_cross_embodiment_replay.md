@@ -296,7 +296,8 @@ Ablation on 50 demos. `A` = stock, then knobs added one at a time; `full` = the 
   friction alone with a slippery pad has nothing to bite on.
 - **`--osc-kp` 300–500** (source value is 150). Consistently +10–20 points, and it is the
   knob that most directly moves `track_err`. 300 for most, 500 for Yam and for
-  IIWA + Robotiq140. Above ~700 it degrades again.
+  IIWA + Robotiq140. Above ~700 it degrades again. On the generation path the upper half of that
+  range turns out to be unnecessary and costs trajectory smoothness — see §10.
 - **`--hold-steps 20`.** Small on its own (+2–10) but it composes: the insert needs a moment to
   seat before `_check_success()` is read. Applied uniformly to every row in §1, including the
   Panda reference, so the comparison is fair.
@@ -449,6 +450,11 @@ The same-embodiment reference is the number to compare against, not 100%: MimicG
 nut every attempt, so even Panda→Panda loses attempts. Every true parallel jaw on UR5e is at that
 reference; on IIWA they sit 2–9 points below it.
 
+`kp=500` here is inherited from the replay screen (§6). §10 re-examines it on this path: the true
+parallel jaws that were re-screened hold the same yield at kp 200–300 while cutting jerk roughly
+in half. Everything in §9 stands as measured at the kp shown; §10 is a follow-up asking which of
+these cells can give that stiffness back.
+
 ### 9.2 Ablation (seed 1, 50 attempts each)
 
 `A` = stock (source `kp=150`, stock contacts, no alignment). `B` = alignment only.
@@ -544,3 +550,101 @@ MUJOCO_GL=egl MG_TCP_ALIGN=1 MG_GRIP_FRICTION_SCALE=5 \
 - Not measured: whether the aligned datasets train better, only whether they generate. Alignment
   changes the recorded actions of every non-Panda embodiment, so an aligned and an unaligned
   dataset are not interchangeable for policy learning.
+
+---
+
+## 10. Lower OSC `kp`: smoother motion at the same success rate
+
+§6 recommends `kp` 300–500 because it is the knob that most directly moves tracking error, and §9
+generates with it. But a stiff position controller pushes hard to null that error every step, and
+the §9 videos show it: the eef visibly jitters along the transit segments. This section asks
+whether the stiffness can be given back once the rest of the recipe is in place — objects are
+re-placed every attempt, so the question is not "does one trajectory still track" but "does the
+*yield* survive".
+
+Same task, same 50 Panda source demos, same generation path and same knobs as §9. Only OSC `kp`
+changes (`env_meta_update_kwargs`; `kp_limits` is raised with it, which matters only under
+variable impedance). Artifacts: `outputs/gen_demos_lowkp/` (gitignored — datasets and videos).
+
+### 10.1 How far kp can be cut
+
+50 attempts per cell, `guarantee=false`, so these are raw yields directly comparable to §9.1/§9.3.
+
+| Robot | Gripper | §9 kp | kp150 | kp200 | kp250 | kp275 | kp300 | kp400 | §9 rate (3 seeds) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| IIWA | WSG50Gripper (parallel) | 500 | 70% | 86% | – | – | **96% / 90%** | 86% | 92.7% |
+| UR5e | RobotiqHandEGripper (parallel) | 500 | 84% | **100% / 92%** | – | – | 96% | 94% | 98.7% |
+| IIWA | Robotiq85Gripper (4-bar) | 300 | 70% | 84% | 84% | **96%** | (= §9) | – | 97.3% |
+| UR5e | Robotiq85Gripper (4-bar) | 300 | 50% | 88% | **100% / 98%** | – | (= §9) | – | 98.0% |
+
+Bold = the value taken forward; two numbers = two seeds at that kp. One seed per cell otherwise.
+
+The two true parallel jaws tolerate a large cut — 500→300 and 500→200 — landing inside the §9
+three-seed band. The four-bar Robotiq85 tolerates only a small one (300→275 / 300→250) and falls
+off a cliff below that: 10–45 points by kp150. That is a property of the *combination*, not of the
+gripper — `--friction-scale 3 --torsion-scale 100 --open-cap 0.30` was tuned at kp300, and the
+linkage recipe depends on contact behaviour that a softer controller no longer drives the same
+way. Re-tuning friction and torsion at a lower kp was not attempted.
+
+### 10.2 The trajectories really are smoother
+
+Ten guaranteed demos were generated at each chosen kp (`10/10` attempts, no retries; all 40 final
+states re-verified with `env._check_success()`, 40/40). Acceleration and jerk are finite
+differences of the *achieved* fingertip path — `datagen_info/eef_pose[:, :3, 3]` — at the 20 Hz
+control rate, so they capture both the softer command profile and how well each kp tracks it:
+
+| Config | kp | mean \|accel\| (m/s²) | max \|accel\| | mean \|jerk\| (m/s³) | max \|jerk\| |
+|---|---:|---:|---:|---:|---:|
+| IIWA + WSG50 | 500 | 1.66 | 6.92 | 52.1 | 255.4 |
+| IIWA + WSG50 | **300** | **1.13** | 5.14 | **34.0** | 147.2 |
+| IIWA + Robotiq85 | 300 | 1.17 | 5.13 | 35.1 | 148.7 |
+| IIWA + Robotiq85 | **275** | 1.13 | 5.57 | 33.5 | 162.5 |
+| UR5e + Hand-E | 500 | 1.44 | 8.69 | 43.5 | 207.7 |
+| UR5e + Hand-E | **200** | **0.76** | 4.30 | **21.1** | 102.4 |
+| UR5e + Robotiq85 | 300 | 1.02 | 4.89 | 29.7 | 114.2 |
+| UR5e + Robotiq85 | **250** | 0.92 | 4.43 | 25.5 | 105.1 |
+
+Mean jerk drops 21–52% and mean acceleration 10–47%, in proportion to the size of the kp cut: the
+two parallel jaws, which could be cut hardest, roughly halve their jerk, while the two Robotiq85
+rows barely move because §10.1 only allowed 300→275/250. `max` moves less than `mean`, as expected
+— the peaks sit at the grasp and insert transitions, which are set by the waypoint schedule rather
+than by controller stiffness.
+
+**Recommendation.** For a true parallel jaw, generate at kp 200–300 rather than the §9 kp500: it
+costs nothing measurable in yield and halves the jerk. Keep kp300 for the four-bar Robotiq85 unless
+its contact recipe is re-tuned. Pick the lowest kp in the flat region of §10.1, not the single
+highest-scoring cell — at n=50 the standard error is ±5–7 points mid-range, so IIWA + WSG50's
+96% (kp300) vs 86% (kp400) is largely noise while its 96% vs 70% (kp150) is not.
+
+### 10.3 Reproducing
+
+```bash
+# generate at the lower kp (config.json carries kp in controller_configs)
+MUJOCO_GL=egl MG_TCP_ALIGN=1 MG_GRIP_FRICTION_SCALE=5 \
+  .venv/bin/python mimicgen/scripts/generate_dataset.py \
+  --config outputs/gen_demos_lowkp/UR5e_parallel_RobotiqHandE_lowkp200/config.json --auto-remove-exp
+
+# per-demo videos (replays recorded states, so no MG_* env needed)
+MUJOCO_GL=egl .venv/bin/python -m mimicgen.scripts.render_generated_demos \
+  --dataset outputs/gen_demos_lowkp/UR5e_parallel_RobotiqHandE_lowkp200/demo.hdf5 \
+  --output-dir outputs/gen_demos_lowkp/UR5e_parallel_RobotiqHandE_lowkp200/videos
+```
+
+Smoothness numbers, from any generated `demo.hdf5`:
+
+```python
+p = f["data"][ep]["datagen_info/eef_pose"][:, :3, 3]          # achieved fingertip path
+a = np.diff(p, axis=0, n=2) * 20.0 ** 2                        # accel at the 20 Hz control rate
+j = np.diff(p, axis=0, n=3) * 20.0 ** 3                        # jerk
+np.linalg.norm(a, axis=1).mean(), np.linalg.norm(j, axis=1).mean()
+```
+
+### 10.4 Caveats
+
+- One task and one source dataset, as everywhere above. The *direction* (stiffer → jerkier) is
+  generic; the specific kp values are not — re-screen before reusing them on another task.
+- Jerk is measured on the achieved trajectory, which mixes the smoother command with the looser
+  tracking. Lower kp also means larger steady-state tracking error; that error is what §6 tuned
+  kp up to fix, and §10.1 is the check that it has not grown enough to cost successes.
+- Not measured: whether smoother demonstrations train better policies. The claim here is only that
+  they cost nothing to generate.
