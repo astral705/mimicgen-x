@@ -248,10 +248,19 @@ def write_demo_to_hdf5(
         src_demo_labels (np.array or None): same as @src_demo_inds, but repeated to have a label for each timestep of the trajectory
     """
 
-    # name hdf5 based on timestamp
+    # name hdf5 based on timestamp. Resolution must be sub-second: the name is the ONLY thing
+    # keeping two demos apart in @folder, and h5py opens with "w" (truncate), so two successes
+    # landing in the same second silently overwrite each other and merge_all_hdf5 then reports
+    # fewer demos than were generated. That is easy to hit whenever generation is fast (low-dim
+    # obs, no video, short task). The trailing uniquifier covers the microsecond tie and the
+    # case of several processes writing into one folder.
     timestamp = time.time()
-    time_str = datetime.datetime.fromtimestamp(timestamp).strftime('date_%m_%d_%Y_time_%H_%M_%S')
+    time_str = datetime.datetime.fromtimestamp(timestamp).strftime('date_%m_%d_%Y_time_%H_%M_%S_%f')
     dataset_path = os.path.join(folder, "{}.hdf5".format(time_str))
+    _dup = 0
+    while os.path.exists(dataset_path):
+        _dup += 1
+        dataset_path = os.path.join(folder, "{}_{}.hdf5".format(time_str, _dup))
     data_writer = h5py.File(dataset_path, "w")
     data_grp = data_writer.create_group("data")
     data_grp.attrs["timestamp"] = timestamp
