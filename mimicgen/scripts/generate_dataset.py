@@ -38,6 +38,8 @@ import robomimic
 from robomimic.utils.file_utils import get_env_metadata_from_dataset
 
 import mimicgen
+from mimicgen.utils import grip_physics as GripPhysics
+from mimicgen.utils import run_meta as MG_RunMeta
 import mimicgen.utils.file_utils as MG_FileUtils
 import mimicgen.utils.robomimic_utils as RobomimicUtils
 
@@ -234,8 +236,8 @@ def generate_dataset(
     
     # GRIP PHYSICS OVERRIDE precondition: model mutations only persist across resets with
     # hard_reset=False (hard reset rebuilds the model from XML and wipes them).
-    if any(os.environ.get(v) for v in ("MG_GRIP_FORCE_SCALE", "MG_GRIP_FRICTION_SCALE",
-                                       "MG_GRIP_ACTUATOR_KP", "MG_GRIP_OPEN_CAP")):
+    physics_spec = GripPhysics.spec_from_env()
+    if GripPhysics.needs_soft_reset(physics_spec):
         env_meta["env_kwargs"]["hard_reset"] = False
 
     # simulation environment
@@ -255,81 +257,10 @@ def generate_dataset(
         use_depth_obs=use_depth_obs,
     )
 
-    # GRIP PHYSICS OVERRIDE (Robotiq pads slip on the thin nut handle in sim): scale gripper
-    # actuator force (MG_GRIP_FORCE_SCALE) and/or finger geom friction (MG_GRIP_FRICTION_SCALE).
-    # NOTE: not recorded in env_args — replay/eval envs must set the same env vars.
-    if os.environ.get("MG_GRIP_FORCE_SCALE") or os.environ.get("MG_GRIP_FRICTION_SCALE"):
-        _fs = float(os.environ.get("MG_GRIP_FORCE_SCALE", "1.0"))
-        _rs = float(os.environ.get("MG_GRIP_FRICTION_SCALE", "1.0"))
-        _sim = env.env.sim
-        _nf = _ng = 0
-        for _i in range(_sim.model.nu):
-            if 'gripper' in _sim.model.actuator_id2name(_i):
-                _sim.model.actuator_forcerange[_i] *= _fs
-                _sim.model.actuator_gainprm[_i, 0] *= _fs
-                _nf += 1
-        # torsional friction (component 1) resists the nut PIVOTING about the grip axis — the
-        # dominant insert-miss mechanism (in-hand yaw drift rotates the ring center off the peg).
-        # rolling (component 2) resists tilting about the handle axis. Defaults are tiny (5e-3).
-        _ts = float(os.environ.get("MG_GRIP_TORSION_SCALE", "1.0"))
-        for _i in range(_sim.model.ngeom):
-            _gn = _sim.model.geom_id2name(_i)
-            if _gn and 'gripper' in _gn and ('finger' in _gn or 'pad' in _gn or 'tip' in _gn):
-                _sim.model.geom_friction[_i, 0] *= _rs
-                _sim.model.geom_friction[_i, 1] *= _ts
-                _sim.model.geom_friction[_i, 2] *= _ts
-                if _ts != 1.0:
-                    # torsional/rolling friction only acts with contact condim >= 4/6
-                    # (MuJoCo default condim=3 ignores components 1-2 entirely)
-                    _sim.model.geom_condim[_i] = 6
-                _ng += 1
-        print("[GRIP-PHYS] force x{} on {} actuators, friction x{} torsion x{} on {} geoms".format(_fs, _nf, _rs, _ts, _ng))
-
-    # GRIP ACTUATOR KP OVERRIDE (MG_GRIP_ACTUATOR_KP): sets the gripper's own position-actuator
-    # kp directly -- separate from the arm's OSC kp (mg_config controller_configs.kp). Robotiq85/
-    # 140 ship with kp=20 vs Panda's 1000; neither extreme tracked well in a kp sweep on Panda-arm
-    # + Robotiq-gripper verbatim replay (see diagnostics/ kp sweep) -- kp~100 was the sweet spot.
-    # NOTE: not recorded in env_args -- replay/eval envs must set the same env var.
-    if os.environ.get("MG_GRIP_ACTUATOR_KP"):
-        _gkp = float(os.environ.get("MG_GRIP_ACTUATOR_KP"))
-        _sim = env.env.sim
-        _nk = 0
-        for _i in range(_sim.model.nu):
-            if 'gripper' in _sim.model.actuator_id2name(_i):
-                _sim.model.actuator_gainprm[_i, 0] = _gkp
-                _sim.model.actuator_biasprm[_i, 1] = -_gkp
-                _nk += 1
-        print("[GRIP-KP] set kp={} on {} gripper actuators".format(_gkp, _nk))
-
-    # OPEN-WIDTH CAP (MG_GRIP_OPEN_CAP): a gripper action is a *rate* command, not a width, so a
-    # held "open" saturates at each gripper's own native opening -- 125mm on Robotiq140 vs Panda's
-    # 79mm. Capping the open end of the travel pins it at Panda's width. Mirrors --open-cap in
-    # mimicgen/scripts/replay_panda_actions.py; the two saturation points are measured at runtime
-    # so no per-gripper sign convention is assumed.
-    if os.environ.get("MG_GRIP_OPEN_CAP"):
-        _cap = float(os.environ["MG_GRIP_OPEN_CAP"])
-        _gripper = env.base_env.robots[0].gripper["right"]
-        _dof = _gripper.dof
-        _gripper.current_action = np.zeros(_dof)
-        for _ in range(60):
-            _gripper.format_action(np.full(_dof, -1.0))
-        _v_open = np.array(_gripper.current_action, dtype=np.float64).copy()
-        for _ in range(120):
-            _gripper.format_action(np.full(_dof, 1.0))
-        _v_closed = np.array(_gripper.current_action, dtype=np.float64).copy()
-        _gripper.current_action = np.zeros(_dof)
-        _travel = _v_closed - _v_open
-        _denom = float(_travel.dot(_travel))
-        _orig = _gripper.format_action
-
-        def _capped_format_action(action, _o=_orig, _vo=_v_open, _d=_travel, _n=_denom, _c=_cap):
-            result = np.asarray(_o(action), dtype=np.float64)
-            t = float((result - _vo).dot(_d) / _n)
-            return _vo + max(t, _c) * _d
-
-        _gripper.format_action = _capped_format_action
-        print("[GRIP-OPEN-CAP] cap={} native_open={} native_closed={}".format(
-            _cap, _v_open.tolist(), _v_closed.tolist()))
+    # Gripper physics overrides live in mimicgen/utils/grip_physics.py so that a consumer which
+    # rebuilds this env from the dataset's env_args can re-apply the exact same mutations; the
+    # spec is recorded with the data below (MG_RunMeta) rather than left in the shell history.
+    GripPhysics.apply(env, physics_spec)
 
     print("\n==== Using environment with the following metadata ====")
     print(json.dumps(env.serialize(), indent=4))
@@ -354,11 +285,37 @@ def generate_dataset(
         env=env.base_env,
     )
     print("Created environment interface: {}".format(env_interface))
-    # Log the active grip_site -> TCP transform: it silently changes every generated action for a
-    # non-Panda gripper, and is opt-in via MG_TCP_ALIGN, so a run log must say which frame it used.
     if hasattr(env_interface, "_get_eef_transform"):
         print("[TCP-ALIGN] {} -> {}".format(
             os.environ.get("MG_TCP_ALIGN", "0"), env_interface._get_eef_transform()))
+
+    # Snapshot everything that changes the generated data but is absent from env_args -- the
+    # physics spec above, the TCP frame convention and its offset table, the source demos, the
+    # seed and the code version. Written into every episode hdf5 and carried through the merge,
+    # so the finished dataset can be rebuilt instead of being reconstructed from a run log.
+    run_meta = MG_RunMeta.collect(
+        gripper_name=mg_config.experiment.task.gripper,
+        physics_spec=physics_spec,
+        source_dataset_path=source_dataset_path,
+        source_demo_keys=all_demos,
+        mg_config=mg_config,
+    )
+    print(MG_RunMeta.describe(run_meta))
+
+    # MG_ABS_ACTION belongs to *source preparation* (the Panda demos' OSC is input_type=absolute,
+    # so action_to_target_pose must not difference them). Generation is a different case: the
+    # target controller is forced to delta (RobomimicUtils.create_env), so the actions handed to
+    # get_datagen_info here are normalized deltas. Reading them as absolute poses silently fills
+    # datagen_info/target_pose with values in [-1, 1] -- the dataset still generates and scores
+    # normally, and only an absolute-mode replay of it (verify_demos.py --mode abs) reveals it.
+    if os.environ.get("MG_ABS_ACTION") == "1":
+        print("\n" + "!" * 90)
+        print("WARNING: MG_ABS_ACTION=1 is set during GENERATION. It is meant for "
+              "prepare_src_dataset.py only.")
+        print("         Generated actions are deltas, so datagen_info/target_pose will be "
+              "recorded as garbage.")
+        print("         Unset it and re-run unless you know exactly why you want this.")
+        print("!" * 90 + "\n")
 
     # make sure we except the same exceptions that we would normally except during policy rollouts
     exceptions_to_except = env.rollout_exceptions
@@ -508,6 +465,7 @@ def generate_dataset(
                 actions=generated_traj["actions"],
                 src_demo_inds=generated_traj["src_demo_inds"],
                 src_demo_labels=generated_traj["src_demo_labels"],
+                run_meta=run_meta,
             )
             selected_src_demo_inds_succ.append(generated_traj["src_demo_inds"])
         else:
@@ -528,6 +486,7 @@ def generate_dataset(
                     actions=generated_traj["actions"],
                     src_demo_inds=generated_traj["src_demo_inds"],
                     src_demo_labels=generated_traj["src_demo_labels"],
+                    run_meta=run_meta,
                 )
 
         num_attempts += 1
