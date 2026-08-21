@@ -234,7 +234,8 @@ def generate_dataset(
     
     # GRIP PHYSICS OVERRIDE precondition: model mutations only persist across resets with
     # hard_reset=False (hard reset rebuilds the model from XML and wipes them).
-    if os.environ.get("MG_GRIP_FORCE_SCALE") or os.environ.get("MG_GRIP_FRICTION_SCALE") or os.environ.get("MG_GRIP_ACTUATOR_KP"):
+    if any(os.environ.get(v) for v in ("MG_GRIP_FORCE_SCALE", "MG_GRIP_FRICTION_SCALE",
+                                       "MG_GRIP_ACTUATOR_KP", "MG_GRIP_OPEN_CAP")):
         env_meta["env_kwargs"]["hard_reset"] = False
 
     # simulation environment
@@ -300,6 +301,36 @@ def generate_dataset(
                 _nk += 1
         print("[GRIP-KP] set kp={} on {} gripper actuators".format(_gkp, _nk))
 
+    # OPEN-WIDTH CAP (MG_GRIP_OPEN_CAP): a gripper action is a *rate* command, not a width, so a
+    # held "open" saturates at each gripper's own native opening -- 125mm on Robotiq140 vs Panda's
+    # 79mm. Capping the open end of the travel pins it at Panda's width. Mirrors --open-cap in
+    # mimicgen/scripts/replay_panda_actions.py; the two saturation points are measured at runtime
+    # so no per-gripper sign convention is assumed.
+    if os.environ.get("MG_GRIP_OPEN_CAP"):
+        _cap = float(os.environ["MG_GRIP_OPEN_CAP"])
+        _gripper = env.base_env.robots[0].gripper["right"]
+        _dof = _gripper.dof
+        _gripper.current_action = np.zeros(_dof)
+        for _ in range(60):
+            _gripper.format_action(np.full(_dof, -1.0))
+        _v_open = np.array(_gripper.current_action, dtype=np.float64).copy()
+        for _ in range(120):
+            _gripper.format_action(np.full(_dof, 1.0))
+        _v_closed = np.array(_gripper.current_action, dtype=np.float64).copy()
+        _gripper.current_action = np.zeros(_dof)
+        _travel = _v_closed - _v_open
+        _denom = float(_travel.dot(_travel))
+        _orig = _gripper.format_action
+
+        def _capped_format_action(action, _o=_orig, _vo=_v_open, _d=_travel, _n=_denom, _c=_cap):
+            result = np.asarray(_o(action), dtype=np.float64)
+            t = float((result - _vo).dot(_d) / _n)
+            return _vo + max(t, _c) * _d
+
+        _gripper.format_action = _capped_format_action
+        print("[GRIP-OPEN-CAP] cap={} native_open={} native_closed={}".format(
+            _cap, _v_open.tolist(), _v_closed.tolist()))
+
     print("\n==== Using environment with the following metadata ====")
     print(json.dumps(env.serialize(), indent=4))
     print("")
@@ -323,6 +354,11 @@ def generate_dataset(
         env=env.base_env,
     )
     print("Created environment interface: {}".format(env_interface))
+    # Log the active grip_site -> TCP transform: it silently changes every generated action for a
+    # non-Panda gripper, and is opt-in via MG_TCP_ALIGN, so a run log must say which frame it used.
+    if hasattr(env_interface, "_get_eef_transform"):
+        print("[TCP-ALIGN] {} -> {}".format(
+            os.environ.get("MG_TCP_ALIGN", "0"), env_interface._get_eef_transform()))
 
     # make sure we except the same exceptions that we would normally except during policy rollouts
     exceptions_to_except = env.rollout_exceptions

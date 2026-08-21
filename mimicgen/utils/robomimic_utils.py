@@ -84,7 +84,13 @@ def create_env(
     if gripper is not None:
         # for now, only support this argument for robosuite environments
         assert EnvUtils.is_robosuite_env(env_meta)
-        assert gripper in ["PandaGripper", "RethinkGripper", "Robotiq85Gripper", "Robotiq140Gripper", "XArm7Gripper", "JacoThreeFingerGripper", "Z1Gripper", "AlohaGripper", "YamGripper"]
+        # Validate against the live registry rather than a hardcoded list: mimicgen adds several
+        # grippers (WSG50Gripper, OnRobotRG2Gripper, RobotiqHandEGripper, the Calibrated Robotiq
+        # variants, ...) to GRIPPER_MAPPING at import time, and a stale literal list silently
+        # blocks generation on any of them.
+        from robosuite.models.grippers import GRIPPER_MAPPING
+        assert gripper in GRIPPER_MAPPING, "unknown gripper {!r}; registered: {}".format(
+            gripper, sorted(str(k) for k in GRIPPER_MAPPING))
         env_meta["env_kwargs"]["gripper_types"] = [gripper]
 
     # maybe update environment metadata with additional kwargs
