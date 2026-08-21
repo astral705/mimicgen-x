@@ -740,3 +740,77 @@ because it changes only a recorded field, not the trajectories — the demos the
   the fingers physically go; it does not make the *recorded observations* comparable across
   embodiments — `robot0_eef_pos` is still each gripper's own `grip_site`. That transform belongs
   in the training/inference wrapper, on top of these datasets, and is not part of this section.
+
+---
+
+## 12. Composition of the official dataset
+
+Task and source are unchanged from everywhere above: `NutAssemblySquare`, the Panda source demos
+prepared with `MG_ABS_ACTION=1`. What this section fixes is the embodiment set.
+
+### 12.1 The set
+
+**A 2×2 over arms and jaw kinematics, plus the same-embodiment reference.**
+
+| # | Robot | Gripper | §9 yield (3 seeds) | Recipe |
+|---|---|---|---:|---|
+| 1 | IIWA | Robotiq85Gripper | 97.3% | kp300 fr3 **tor100 cap0.30** |
+| 2 | UR5e | Robotiq85Gripper | 98.0% | kp300 fr3 **tor100 cap0.30** |
+| 3 | IIWA | RobotiqHandEGripper | 91.3% | kp500 fr5 |
+| 4 | UR5e | RobotiqHandEGripper | 98.7% | kp500 fr5 |
+| — | Panda | PandaGripper (reference) | 94.7% | kp500 fr5 |
+
+The 2×2 is deliberate. Fixing the gripper and varying the arm isolates the arm; fixing the arm
+and varying the gripper isolates jaw kinematics. Both grippers are Robotiq, mount the same way,
+and differ in exactly one property — 2F-85 is a four-bar linkage, Hand-E is a true parallel jaw —
+so the second comparison is controlled rather than a grab-bag of hardware.
+
+### 12.2 Why these two grippers
+
+**Robotiq 2F-85** is what MimicGen's own robot-transfer experiment used, on these same two arms
+and this same task: `generate_robot_transfer_training_configs.py` names its datasets
+`demo_src_square_task_D0_robot_IIWA_gripper_Robotiq85Gripper` and
+`..._robot_UR5e_gripper_Robotiq85Gripper`. It is also robosuite's default gripper for UR5e
+(`ur5e_robot.py:25`), and in hardware it is the most widely deployed research gripper there is —
+UR+ certified, and common on iiwa as well. Choosing it is inheriting the baseline's setup rather
+than picking a favourable one.
+
+**Robotiq Hand-E** is the same vendor and the same wrist interface, also UR+ certified, and
+common in insertion and assembly work precisely because it is a true parallel jaw with flat pads
+— which is what a square nut on a peg wants. It runs the *simplified* recipe: `kp500 fr5`, no
+torsional contact, no `condim` override, no open-width cap.
+
+### 12.3 What a reviewer will actually question
+
+Not the gripper choice — the contact tuning. Two points to be clear about in writing:
+
+- **`tor100` + `condim=6` + `open_cap` apply only to the four-bar 2F-85.** Both Hand-E rows run
+  with nothing but `kp500 fr5`. The honest framing is that the parallel-jaw results need no
+  contact tuning at all, and the linkage additionally needs a documented set that is applied
+  identically to the Panda reference row.
+- **`MG_GRIP_FRICTION_SCALE=5` applies to every row, including Panda.** robosuite's stock
+  fingerpad friction is 1.0/2.0, so ×5 gives 5.0/10.0 — high for a friction coefficient. It is
+  also load-bearing: §9.2's align-only column, at stock physics, sits at 16–28%.
+
+  **Open work: a friction screen symmetric to §10's kp screen.** §10 showed that a knob tuned up
+  during the replay screen can be given back on the generation path once the yield is measured
+  there. Nobody has done the equivalent for friction. Finding the *smallest* scale that holds the
+  yield would turn "×5" into "×N, the lowest value that survived a sweep of M", which is a
+  materially different claim to defend.
+
+### 12.4 Grippers deliberately excluded
+
+| Excluded | Reason |
+|---|---|
+| **Robotiq140Gripper** | §9.3: 78.0% / 77.3%, with a ±10 point seed spread no parallel jaw shows, and it is the one gripper fingertip alignment actively hurts (§3.2, §9.2). It is robosuite's default for IIWA (`iiwa_robot.py:25`), so its absence should be stated explicitly rather than left to inference |
+| **OnRobotRG2Gripper** | Modelled as an equivalent pure slider, not the real 2-link parallelogram (§4). The numbers are fine (88.0% / 96.0%); the approximation is what a reviewer who knows the RG2 would ask about |
+| **YamGripper** | I2RT YAM — matches the lab's own hardware but carries no recognition outside it. Reasonable as an extra row, not as part of the core set |
+| **WSG50Gripper** | The only genuinely strong alternative. Schunk/Weiss on a KUKA is a classic pairing and 92.7% is the best non-Panda IIWA number in §9.1. Held out only because a third gripper turns the controlled 2×2 into an asymmetric 2×3 |
+
+### 12.5 A property of the set worth reporting
+
+IIWA sits systematically below UR5e — 91.3% and 97.3% against 98.7% and 98.0% — which §9.1 frames
+as 2–9 points under the same-embodiment reference. That is a real property of the arm and should
+be reported as measured. §10 indicates where the headroom is if it matters: IIWA + WSG-50 held its
+yield down at kp300, so kp is adjustable on this arm; neither IIWA row in this set has been
+through that screen.
