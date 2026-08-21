@@ -1,164 +1,139 @@
 # Installation
 
+MimicGen-X is a [uv](https://docs.astral.sh/uv/) project. The full environment —
+interpreter and every transitive package — is locked in `uv.lock` and
+`.python-version`, so installation is a single command and reproduces bit for
+bit on any Linux or macOS host.
+
 ## Requirements
 
-- Mac OS X or Linux machine
-- Python >= 3.6 (recommended 3.8.0)
-- [conda](https://www.anaconda.com/products/individual) 
-  - [virtualenv](https://virtualenv.pypa.io/en/latest/) is also an acceptable alternative, but we assume you have conda installed in our examples below
+- Linux or macOS
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) (installs the
+  pinned CPython 3.11 for you; no conda, no system Python)
+- For headless GPU rendering: NVIDIA EGL / GLVND libraries on the host or in the
+  container (`libegl1`, `libglvnd0`, `libgl1` on Debian / Ubuntu)
 
-## Install MimicGen
-
-We recommend installing the repo into a new conda environment (it is called `mimicgen` in the example below):
-
-```sh
-conda create -n mimicgen python=3.8
-conda activate mimicgen
-```
-
-You can install most of the dependencies by cloning the repository and then installing from source:
+## Install
 
 ```sh
-cd <PATH_TO_YOUR_INSTALL_DIRECTORY>
-git clone https://github.com/NVlabs/mimicgen.git
-cd mimicgen
-pip install -e .
+curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone <this repo>
+cd mimicgen-x
+uv sync
 ```
 
-However, there are some additional dependencies that we list below.
+`uv sync` creates `.venv/` from `uv.lock`. Nothing is resolved, so the result
+matches the environment the repository was verified against. Use `uv sync
+--frozen` to make an out-of-date lock a hard error instead of a re-resolve.
 
-### Additional Dependencies
-
-Most of these additional dependencies are best installed from source.
-
-#### robosuite
-
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-
-[robosuite](https://robosuite.ai/) is an optional dependency that is only needed if running the examples provided with this repository. The MimicGen source code does not rely on robosuite and can be used with other simulation frameworks.
-
-</div>
+Run commands inside the environment with `uv run`, which keeps `.venv` in sync
+before each invocation:
 
 ```sh
-$ cd <PATH_TO_YOUR_INSTALL_DIRECTORY>
-$ git clone https://github.com/ARISE-Initiative/robosuite.git
-$ cd robosuite
-$ git checkout b9d8d3de5e3dfd1724f4a0e6555246c460407daa
-$ pip install -e .
+uv run pytest
+uv run python -m mimicgen.scripts.demo_random_action
 ```
 
-For more detailed instructions, see the [robosuite installation page](https://robosuite.ai/docs/installation.html).
+Activating `.venv` manually (`source .venv/bin/activate`) also works if you
+prefer a plain shell.
 
-<div class="admonition note">
-<p class="admonition-title">Note</p>
+## Changing dependencies
 
-The git checkout command corresponds to the commit we used for testing our policy learning results. However, you should also be able to use the `v1.4.1` branch of robosuite.
-
-</div>
-
-<div class="admonition warning">
-<p class="admonition-title">Warning</p>
-
-The current codebase does not support robosuite `v1.5+`. Supporting this would require changing some details due to the changed controller conventions in the new versions.
-
-</div>
-
-#### robomimic
-
-[robomimic](https://robomimic.github.io/) is a required dependency that provides a standardized dataset format, wrappers around simulation environments, and policy learning utilities.
+Edit `pyproject.toml`, then:
 
 ```sh
-$ cd <PATH_TO_YOUR_INSTALL_DIRECTORY>
-$ git clone https://github.com/ARISE-Initiative/robomimic.git
-$ cd robomimic
-$ git checkout d0b37cf214bd24fb590d182edb6384333f67b661
-$ pip install -e .
+uv lock          # update uv.lock
+uv sync          # apply it to .venv
 ```
 
-For more detailed instructions, see the [robomimic installation page](https://robomimic.github.io/docs/introduction/installation.html).
+Commit `uv.lock` alongside the `pyproject.toml` change — the lock is the record
+of what actually ran.
 
-<div class="admonition note">
-<p class="admonition-title">Note</p>
+`uv add <package>` does both steps in one shot for simple additions.
 
-The git checkout command corresponds to the commit we used for testing our policy learning results. In general the `master` branch (`v0.3+`) should be fine, as long as it is after the above commit.
+## What the lock pins, and why
 
-</div>
+- **Simulator**: `robosuite==1.5.2`, `mujoco==3.3.7`, `numpy==1.26.4`. All
+  simulator-facing code targets robosuite 1.5.2; the robosuite 1.4 `SingleArmEnv`
+  path is not supported, and the upstream MimicGen advice to downgrade MuJoCo to
+  2.3.2 does not apply here.
+- **robomimic**: pinned to git commit `d309eaec`, not a PyPI release, because no
+  release matches the dataset format used here. Its policy-learning requirements
+  (`transformers`, `tensorboard`, `egl_probe`) are dropped via
+  `[tool.uv] override-dependencies` — only robomimic's dataset and environment
+  utilities are used, and `egl_probe` would otherwise require a source build.
+- **torch / torchvision**: CPU builds from the explicit `pytorch-cpu` index.
+  They are present only because robomimic imports them. Nothing in this
+  repository trains, and offscreen rendering goes through MuJoCo's EGL backend.
+  On a CUDA machine, repoint both entries in `[tool.uv.sources]` at the matching
+  index (for example `https://download.pytorch.org/whl/cu128`) and re-lock.
 
-#### robosuite_task_zoo
+## Optional dependencies
 
-<div class="admonition note">
-<p class="admonition-title">Note</p>
+### pygame — subtask annotation
 
-[robosuite_task_zoo](https://github.com/ARISE-Initiative/robosuite-task-zoo) is an optional dependency that is only needed if running the Kitchen and Hammer Cleanup environments and datasets provided with this repository.
-
-</div>
-
-<div class="admonition warning">
-<p class="admonition-title">Warning</p>
-
-We recommend removing the dependencies in the `setup.py` file (the `install_requires` list) before installation, as it uses deprecated dependencies (such as mujoco-py).
-
-</div>
+Needed only by `scripts/annotate_subtasks.py`. It is a locked extra:
 
 ```sh
-$ cd <PATH_TO_YOUR_INSTALL_DIRECTORY>
-$ git clone https://github.com/ARISE-Initiative/robosuite-task-zoo
-$ cd robosuite-task-zoo
-$ git checkout 74eab7f88214c21ca1ae8617c2b2f8d19718a9ed
-# NOTE: should remove dependencies in setup.py in the "install_requires" before the last step
-$ pip install -e .
+uv sync --extra annotate
 ```
 
-#### mujoco
+### robosuite_models — Z1 and VX300S embodiments
 
-If using robosuite, **please downgrade MuJoCo to 2.3.2**:
+A locked extra, not installed by default. `mimicgen/__init__.py` imports it
+inside a `try` block and prints a warning when it is missing, so everything else
+keeps working without it.
 
 ```sh
-$ pip install mujoco==2.3.2
+uv sync --extra robots
 ```
 
-<div class="admonition warning">
-<p class="admonition-title">Warning</p>
+### robosuite_task_zoo — Kitchen and Hammer Cleanup
 
-This MuJoCo version (`2.3.2`) can be important -- in our testing, we found that other versions of MuJoCo could be problematic, especially for the Sawyer arm datasets (e.g. `2.3.5` causes problems with rendering and `2.3.7` changes the dynamics of the robot arm significantly from the collected datasets). More modern versions of MuJoCo (e.g. `3.0`+) might be fine.
-
-</div>
-
-#### pygame
-
-If you plan on using our subtask annotation interface (`scripts/annotate_subtasks.py`) you should also install pygame with `pip install pygame`. See the [Subtask Termination Signals](https://mimicgen.github.io/docs/tutorials/subtask_termination_signals.html) page for more information.
-
-## Test Your Installation
-
-The following script can be used to try random actions in one of our custom robosuite tasks.
-```sh
-$ cd mimicgen/scripts
-$ python demo_random_action.py
-```
-
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-
-To test data generation please move on to the [Getting Started](https://mimicgen.github.io/docs/tutorials/getting_started.html) tutorial.
-
-</div>
-
-## Install Documentation Dependencies
-
-If you plan to contribute to the repository and add new features, you must install the additional requirements required to build the documentation locally:
+Outside the lock, and also degraded gracefully when absent. Its `setup.py`
+lists deprecated dependencies (including `mujoco-py`), so install it without
+resolving them:
 
 ```sh
-$ pip install -r requirements-docs.txt
+uv pip install --no-deps git+https://github.com/ARISE-Initiative/robosuite-task-zoo@74eab7f88214c21ca1ae8617c2b2f8d19718a9ed
 ```
 
-You can test generating the documentation and viewing it locally in a web browser:
+## Headless GPU rendering
+
+Confirm EGL works before launching a long render:
+
 ```sh
-$ cd <PATH_TO_MIMICGEN_INSTALL_DIR>/docs
-$ make clean
-$ make apidoc
-$ make html
-$ cp -r images _build/html/
+export PYOPENGL_PLATFORM=egl
+export MUJOCO_GL=egl
+export MUJOCO_EGL_DEVICE_ID=0
 ```
 
-There should be a generated `_build` folder - navigate to `_build/html/` and open `index.html` in a web browser to view the documentation.
+See the `Headless GPU rendering and injected cameras` section of the
+[README](../../README.md) for the ordering constraint between camera injection
+and environment construction.
+
+## Test your installation
+
+```sh
+uv run pytest
+uv run python -m mimicgen.scripts.demo_random_action
+```
+
+To test data generation, move on to the
+[Getting Started](https://mimicgen.github.io/docs/tutorials/getting_started.html)
+tutorial.
+
+## Documentation dependencies
+
+Sphinx requirements live in the `docs` dependency group:
+
+```sh
+uv sync --group docs
+cd docs
+uv run make clean
+uv run make apidoc
+uv run make html
+cp -r images _build/html/
+```
+
+Open `docs/_build/html/index.html` in a browser to view the result.

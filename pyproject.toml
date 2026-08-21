@@ -7,20 +7,75 @@ name = "mimicgen-x"
 version = "0.1.0"
 description = "Cross-embodiment and cross-view robot demonstration generation"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.12"
 dependencies = [
     "gdown",
     "h5py",
+    "huggingface-hub",
     "imageio",
     "imageio-ffmpeg",
     "lxml",
+    "matplotlib",
     "mujoco==3.3.7",
     "numpy==1.26.4",
+    "opencv-python",
+    "robomimic",
     "robosuite==1.5.2",
     "scipy",
+    "torch",
+    "torchvision",
     "tqdm",
     "tyro",
 ]
 
+[project.optional-dependencies]
+# `annotate_subtasks.py` only; imported lazily inside the script.
+annotate = ["pygame"]
+# Z1 / VX300S robots and grippers. Not part of the default environment:
+# `mimicgen/__init__.py` imports robosuite_models inside a try block and warns
+# when it is absent, so everything else runs without it.
+robots = ["robosuite-models"]
+
+[dependency-groups]
+dev = ["pytest"]
+docs = ["sphinx-book-theme==0.3.3", "recommonmark==0.7.1"]
+
 [tool.setuptools.packages.find]
 include = ["mimicgen*"]
+
+# ---------------------------------------------------------------------------
+# uv configuration
+#
+# The environment is locked in `uv.lock`; reproduce it with `uv sync`.
+# ---------------------------------------------------------------------------
+
+[tool.uv.sources]
+# robomimic has no release on PyPI that matches the dataset format used here.
+robomimic = { git = "https://github.com/ARISE-Initiative/robomimic.git", rev = "d309eaecc18acf4152a830a895a6984b8ac71b05" }
+# torch is pulled in only because robomimic imports it; nothing in this repo
+# trains. The CPU build keeps the lock small — rendering goes through MuJoCo's
+# EGL backend, not torch. For a CUDA machine, point these at the matching
+# PyTorch index instead (e.g. https://download.pytorch.org/whl/cu128).
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+# robomimic pins its policy-learning stack; this repo uses only its dataset and
+# environment utilities. `python_version < '3'` is never satisfiable under the
+# `requires-python` above, so those three requirements drop out of the graph.
+override-dependencies = [
+    "huggingface_hub>=1.0",
+    "diffusers>=0.39",
+    "transformers; python_version < '3'",
+    "tensorboard; python_version < '3'",
+    "egl_probe; python_version < '3'",
+]
+
+[tool.pytest.ini_options]
+# Without this, a bare `pytest` walks into `.venv/` and collects site-packages tests.
+testpaths = ["tests"]

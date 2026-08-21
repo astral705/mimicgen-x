@@ -19,15 +19,52 @@ All simulator-facing code targets robosuite 1.5.2 only. The previous robosuite
 
 ## Runtime
 
-The supported simulation environment is `robosuite==1.5.2`, `mujoco==3.3.7`, and `numpy==1.26.4`.
+The supported simulation environment is `robosuite==1.5.2`, `mujoco==3.3.7`, and
+`numpy==1.26.4`, on CPython 3.11.
 
-Install with:
+The environment is managed with [uv](https://docs.astral.sh/uv/). `uv.lock` pins
+every transitive package to an exact version and hash, and `.python-version`
+pins the interpreter, so a checkout reproduces the verified environment on any
+machine:
 
 ```bash
-python -m pip install -e .
+curl -LsSf https://astral.sh/uv/install.sh | sh   # if uv is not installed
+git clone <this repo> && cd mimicgen-x
+uv sync                                           # creates .venv from uv.lock
 ```
 
-Cross-view HDF5 rendering additionally requires a robomimic installation compatible with the dataset format.
+`uv sync` downloads CPython 3.11 itself if the host does not have it; no conda
+and no system Python are needed. Run anything in the environment with `uv run`:
+
+```bash
+uv run pytest
+uv run python -m mimicgen.scripts.replay_tcp_cross_embodiment --help
+```
+
+To change a dependency, edit `pyproject.toml` and run `uv lock`, then commit the
+updated `uv.lock`. On a machine that must not resolve anything, `uv sync
+--frozen` fails rather than silently re-resolving.
+
+Notes on the locked set:
+
+- **robomimic** is pinned to a git commit, not a PyPI release, because no
+  release matches the dataset format used here. Its policy-learning
+  requirements (`transformers`, `tensorboard`, `egl_probe`) are dropped through
+  `[tool.uv] override-dependencies` — this repo uses only robomimic's dataset
+  and environment utilities, and `egl_probe` would otherwise need a source build.
+- **torch** is the CPU build, pulled from the explicit `pytorch-cpu` index. It
+  exists only because robomimic imports it; nothing here trains, and offscreen
+  rendering goes through MuJoCo's EGL backend rather than torch. For a CUDA
+  machine, repoint the `torch`/`torchvision` entries in `[tool.uv.sources]` at
+  the matching index (e.g. `https://download.pytorch.org/whl/cu128`) and re-lock.
+- **Optional extras**, locked but not installed by default:
+  `uv sync --extra robots` adds `robosuite_models` for the Z1 / VX300S robots
+  and grippers; `uv sync --extra annotate` adds `pygame` for
+  `annotate_subtasks.py`. `robosuite_task_zoo` (Kitchen, Hammer Cleanup) stays
+  outside the lock because its `setup.py` pulls deprecated dependencies — see
+  [docs/introduction/installation.md](docs/introduction/installation.md).
+  `mimicgen/__init__.py` imports all three inside `try` blocks and warns rather
+  than failing when they are absent.
 
 ### Headless GPU rendering and injected cameras
 
