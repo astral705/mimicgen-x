@@ -72,7 +72,7 @@ Every number above comes from the same harness and the same 50 source demos:
 
 ```bash
 MUJOCO_GL=egl .venv/bin/python -m mimicgen.scripts.replay_panda_actions \
-  --source /home/jw/datasets/nutassembly-21view-matched/cross_embodiment/Panda_source_199.hdf5 \
+  --source /path/to/datasets/nutassembly-21view-matched/cross_embodiment/Panda_source_199.hdf5 \
   --robot IIWA --gripper YamGripper --n 50 \
   --osc-kp 500 --friction-scale 5 --torsion-scale 100 --grip-kp 3000 --hold-steps 20
 ```

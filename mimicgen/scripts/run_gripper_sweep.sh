@@ -2,7 +2,7 @@
 # Usage: [N=50] [PAR=16] [SRC=...] run_gripper_sweep.sh <jobs_file>   -- one "<tag>|<extra args>" per line
 set -u
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-SRC=${SRC:-/home/jw/datasets/nutassembly-21view-matched/cross_embodiment/Panda_source_199.hdf5}
+SRC=${SRC:-/path/to/datasets/nutassembly-21view-matched/cross_embodiment/Panda_source_199.hdf5}
 OUT=$ROOT/outputs/gripper_replay
 export MUJOCO_GL=egl OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 mkdir -p "$OUT"
