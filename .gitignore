@@ -159,5 +159,16 @@ mimicgen/scripts/sitecustomize_dir/
 /outputs/
 *.whl
 
+# wget's default retry logs are local download artifacts and may contain signed URLs.
+/wget-log*
+
+# One-off CPGen acquisition / conversion / experiment orchestration helpers.
+# The reusable library and replay changes remain tracked; these scripts stay local.
+mimicgen/scripts/download_cpgen_d1.py
+mimicgen/scripts/build_absolute_action_source.py
+mimicgen/scripts/upgrade_legacy_controller_config.py
+mimicgen/scripts/run_cpgen_d1_cross_embodiment.py
+mimicgen/scripts/run_cpgen_d1_generation.py
+
 # MuJoCo writes this next to the cwd on solver warnings
 MUJOCO_LOG.TXT
