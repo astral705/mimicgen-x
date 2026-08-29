@@ -335,35 +335,30 @@ def generate_dataset(
     print(data_generator)
     print("")
 
-    # HACK (fixed-placement): if MG_FIX_PLACEMENT=1, set nut placement = source demo placements so the
-    # generated target-robot TCP trajectory follows the Panda source (instead of randomized augmentation).
+    # PAIRED TRANSFER: if MG_FIX_PLACEMENT=1, set every movable object's placement from the source
+    # demo and force that same source demo for the whole episode. This is the generalized version
+    # of the original NutAssembly square_nut-only pairing hook.
     import os as _os
     if _os.environ.get("MG_FIX_PLACEMENT") == "1":
-        import h5py as _h5
         _poses = []
-        import robosuite.utils.transform_utils as _T
-        with _h5.File(data_generator.dataset_path, 'r') as _sf:
-            for _dk in data_generator.demo_keys:
-                # initial object pose from the prepared source's datagen_info (4x4 matrix)
-                _m = _sf['data/' + _dk]['datagen_info/object_poses/square_nut'][0]
-                _pos = _m[:3, 3]; _qx = _T.mat2quat(_m[:3, :3])  # xyzw
-                _poses.append([float(_pos[0]), float(_pos[1]), float(_pos[2]),
-                               float(_qx[3]), float(_qx[0]), float(_qx[1]), float(_qx[2])])  # mujoco wxyz
-        data_generator._force_nut_poses = _poses
+        for _info in data_generator.src_dataset_infos:
+            # Keep semantic 4x4 poses; the task interface maps only movable objects to free joints.
+            _poses.append({k: _v[0].copy() for k, _v in _info.object_poses.items()})
+        data_generator._force_object_poses = _poses
         data_generator._force_idx = 0
-        print("[FIX-PLACEMENT] loaded {} source nut placements".format(len(_poses)))
+        print("[FIX-PLACEMENT] loaded paired placements for {} source demos".format(len(_poses)))
 
-    # HACK (paired-retry): if MG_PAIRED_MAX_ATTEMPTS is set (requires MG_FIX_PLACEMENT=1), instead of
+    # PAIRED-RETRY: if MG_PAIRED_MAX_ATTEMPTS is set (requires MG_FIX_PLACEMENT=1), instead of
     # cycling through forced source indices round-robin for @num_trials total attempts, resolve each
     # source demo index in turn: retry the same forced index up to @paired_max_attempts times until it
     # succeeds (or give up on it and move to the next index once the budget is exhausted).
     paired_max_attempts = None
     if _os.environ.get("MG_PAIRED_MAX_ATTEMPTS"):
-        assert getattr(data_generator, "_force_nut_poses", None), \
+        assert getattr(data_generator, "_force_object_poses", None), \
             "MG_PAIRED_MAX_ATTEMPTS requires MG_FIX_PLACEMENT=1"
         paired_max_attempts = int(_os.environ["MG_PAIRED_MAX_ATTEMPTS"])
         print("[PAIRED-RETRY] will retry each of {} source demos up to {} times".format(
-            len(data_generator._force_nut_poses), paired_max_attempts))
+            len(data_generator._force_object_poses), paired_max_attempts))
 
     # optional: restrict paired-retry to an explicit subset of source demo indices (e.g. to
     # re-attempt just the ones that were unresolved in a prior run), instead of all of them
@@ -529,7 +524,7 @@ def generate_dataset(
         # by construction (num_paired_demos * paired_max_attempts attempts, worst case), so no
         # risk of an infinite loop even if some indices never succeed.
         paired_indices = paired_indices_override if (paired_indices_override is not None) else \
-            list(range(min(num_trials, len(data_generator._force_nut_poses))))
+            list(range(min(num_trials, len(data_generator._force_object_poses))))
         num_paired_demos = len(paired_indices)
         for idx in paired_indices:
             demo_success = False

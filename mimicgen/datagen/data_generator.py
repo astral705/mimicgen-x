@@ -240,20 +240,15 @@ class DataGenerator(object):
 
         # sample new task instance
         env.reset()
-        # PAIRED TRANSFER (MG_FIX_PLACEMENT): set the object placement to source demo k's placement
-        # AND force source demo k for the whole episode, so generated demo follows Panda demo k
-        # one-to-one. k cycles per attempt; with generation.guarantee the official retry loop wraps
-        # around and re-attempts failed k's. _force_nut_poses: list of [x,y,z, qw,qx,qy,qz].
+        # PAIRED TRANSFER (MG_FIX_PLACEMENT): set all movable object placements to source demo k's
+        # placement AND force source demo k for the whole episode, so generated demo follows source
+        # demo k one-to-one. k cycles per attempt; paired-retry can re-attempt failed k's.
         self._paired_src_ind = None
-        if getattr(self, "_force_nut_poses", None):
-            _idx = self._force_idx % len(self._force_nut_poses)
+        if getattr(self, "_force_object_poses", None):
+            _idx = self._force_idx % len(self._force_object_poses)
             self._force_idx += 1
             self._paired_src_ind = _idx
-            _p = self._force_nut_poses[_idx]
-            _be = env.base_env
-            _a0 = _be.sim.model.get_joint_qpos_addr('SquareNut_joint0')[0]
-            _be.sim.data.qpos[_a0:_a0+7] = _p
-            _be.sim.forward()
+            env_interface.set_object_poses(self._force_object_poses[_idx])
 
         # let physics settle before snapshotting the initial state and object poses used for
         # object-centric subtask retargeting. Objects placed by env.reset()'s randomization can

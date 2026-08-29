@@ -24,6 +24,22 @@ class RobosuiteInterface(MG_EnvInterface):
     # Note: base simulator interface class must fill out interface type as a class property
     INTERFACE_TYPE = "robosuite"
 
+    # Semantic object names to MuJoCo free-joint names for paired generation.
+    # Static fixtures are intentionally omitted.
+    OBJECT_JOINT_NAMES = {}
+
+    def set_object_poses(self, object_poses):
+        """Set movable object poses from source datagen_info for paired generation."""
+        for object_name, pose in object_poses.items():
+            joint_name = self.OBJECT_JOINT_NAMES.get(object_name)
+            if joint_name is None:
+                continue
+            pos, rot = PoseUtils.unmake_pose(np.asarray(pose))
+            quat = T.mat2quat(rot)  # MuJoCo free-joint qpos uses wxyz.
+            self.env.sim.data.set_joint_qpos(
+                joint_name, np.concatenate([pos, quat]).astype(np.float64))
+        self.env.sim.forward()
+
     def _get_controller(self):
         """Get the right arm controller from robosuite 1.5.2."""
         return get_arm_controller(self.env.robots[0])
@@ -290,6 +306,11 @@ class MG_ThreePieceAssembly(RobosuiteInterface):
     """
     Corresponds to robosuite ThreePieceAssembly task and variants.
     """
+    OBJECT_JOINT_NAMES = {
+        "base": "base_joint0",
+        "piece_1": "piece_1_joint0",
+        "piece_2": "piece_2_joint0",
+    }
     def get_object_poses(self):
         """
         Gets the pose of each object relevant to MimicGen data generation in the current scene.
@@ -419,6 +440,11 @@ class MG_StackThree(RobosuiteInterface):
     """
     Corresponds to robosuite StackThree task and variants.
     """
+    OBJECT_JOINT_NAMES = {
+        "cubeA": "cubeA_joint0",
+        "cubeB": "cubeB_joint0",
+        "cubeC": "cubeC_joint0",
+    }
     def get_object_poses(self):
         """
         Gets the pose of each object relevant to MimicGen data generation in the current scene.
@@ -565,6 +591,10 @@ class MG_NutAssembly(RobosuiteInterface):
     """
     Corresponds to robosuite NutAssembly task and variants.
     """
+    OBJECT_JOINT_NAMES = {
+        "square_nut": "SquareNut_joint0",
+        "round_nut": "RoundNut_joint0",
+    }
     def get_object_poses(self):
         """
         Gets the pose of each object relevant to MimicGen data generation in the current scene.
@@ -675,6 +705,10 @@ class MG_Kitchen(RobosuiteInterface):
     """
     Corresponds to robosuite Kitchen task and variants.
     """
+    OBJECT_JOINT_NAMES = {
+        "bread": "cube_bread_joint0",
+        "pot": "PotObject_joint0",
+    }
     def get_object_poses(self):
         """
         Gets the pose of each object relevant to MimicGen data generation in the current scene.
