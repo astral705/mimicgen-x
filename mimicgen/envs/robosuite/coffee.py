@@ -186,7 +186,6 @@ class Coffee(SingleArmEnv_MG):
             robots=robots,
             env_configuration=env_configuration,
             controller_configs=controller_configs,
-            mount_types="default",
             gripper_types=gripper_types,
             initialization_noise=initialization_noise,
             use_camera_obs=use_camera_obs,
@@ -411,9 +410,11 @@ class Coffee(SingleArmEnv_MG):
 
             @sensor(modality=modality)
             def eef_control_frame_pose(obs_cache):
+                eef_site = self.robots[0].gripper["right"].important_sites["grip_site"]
+                eef_site_id = self.sim.model.site_name2id(eef_site)
                 return T.make_pose(
-                    np.array(self.sim.data.site_xpos[self.sim.model.site_name2id(self.robots[0].controller.eef_name)]),
-                    np.array(self.sim.data.site_xmat[self.sim.model.site_name2id(self.robots[0].controller.eef_name)].reshape([3, 3])),
+                    np.array(self.sim.data.site_xpos[eef_site_id]),
+                    np.array(self.sim.data.site_xmat[eef_site_id].reshape([3, 3])),
                 ) if \
                     f"{pf}eef_pos" in obs_cache and f"{pf}eef_quat" in obs_cache else np.eye(4)
             sensors += [eef_control_frame_pose]

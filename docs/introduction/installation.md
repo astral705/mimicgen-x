@@ -98,6 +98,15 @@ resolving them:
 uv pip install --no-deps git+https://github.com/ARISE-Initiative/robosuite-task-zoo@74eab7f88214c21ca1ae8617c2b2f8d19718a9ed
 ```
 
+The pinned commit was written against robosuite ~1.4 and its `setup.py` doesn't package
+non-`.py` assets (XML/mesh), so `Kitchen_D0`/`HammerCleanup_D0` fail at instantiation time
+on the repo's robosuite 1.5.2 even though the import above succeeds. Run once, right after
+installing:
+
+```sh
+patches/apply_robosuite_task_zoo_151_compat.sh
+```
+
 ## Headless GPU rendering
 
 Confirm EGL works before launching a long render:

@@ -10,6 +10,15 @@ from robosuite.utils.mjcf_utils import string_to_array
 
 try:
     # only needed for running hammer cleanup and kitchen tasks
+    import sys
+    import types
+    if "robosuite.environments.manipulation.single_arm_env" not in sys.modules:
+        # robosuite_task_zoo (frozen against robosuite ~1.4) imports SingleArmEnv from a module
+        # path that robosuite >=1.5's ManipulationEnv refactor removed -- alias it the same way
+        # this file does two lines up, so an unmodified robosuite_task_zoo install still works.
+        _single_arm_env_shim = types.ModuleType("robosuite.environments.manipulation.single_arm_env")
+        _single_arm_env_shim.SingleArmEnv = SingleArmEnv
+        sys.modules["robosuite.environments.manipulation.single_arm_env"] = _single_arm_env_shim
     import robosuite_task_zoo
 except ImportError:
     pass

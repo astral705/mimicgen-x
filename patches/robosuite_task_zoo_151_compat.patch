@@ -1,0 +1,102 @@
+--- a/robosuite_task_zoo/environments/manipulation/kitchen.py	2026-08-26 19:07:13.364582778 +0000
++++ b/robosuite_task_zoo/environments/manipulation/kitchen.py	2026-08-26 19:11:44.367007000 +0000
+@@ -86,7 +86,6 @@
+             robots=robots,
+             env_configuration=env_configuration,
+             controller_configs=controller_configs,
+-            mount_types="default",
+             gripper_types=gripper_types,
+             initialization_noise=initialization_noise,
+             use_camera_obs=use_camera_obs,
+@@ -424,7 +423,7 @@
+ 
+         @sensor(modality=modality)
+         def force_norm(obs_cache):
+-            return np.linalg.norm(self.robots[0].ee_force - self.ee_force_bias)
++            return np.linalg.norm(self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias)
+ 
+         sensors += [gripper_contact, force_norm]
+         names += [f"{pf}contact", f"{pf}eef_force_norm"]
+@@ -559,8 +558,8 @@
+     def _pre_action(self, action, policy_step=False):
+         super()._pre_action(action, policy_step=policy_step)
+ 
+-        self._history_force_torque.push(np.hstack((self.robots[0].ee_force - self.ee_force_bias, self.robots[0].ee_torque - self.ee_torque_bias)))
+-        self._recent_force_torque.append(np.hstack((self.robots[0].ee_force - self.ee_force_bias, self.robots[0].ee_torque - self.ee_torque_bias)))
++        self._history_force_torque.push(np.hstack((self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias, self.robots[0].ee_torque[self.robots[0].arms[0]] - self.ee_torque_bias)))
++        self._recent_force_torque.append(np.hstack((self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias, self.robots[0].ee_torque[self.robots[0].arms[0]] - self.ee_torque_bias)))
+         
+     def _post_action(self, action):
+         reward, done, info = super()._post_action(action)
+@@ -569,8 +568,8 @@
+         self._post_process()
+ 
+         if np.linalg.norm(self.ee_force_bias) == 0:
+-            self.ee_force_bias = self.robots[0].ee_force
+-            self.ee_torque_bias = self.robots[0].ee_torque
++            self.ee_force_bias = self.robots[0].ee_force[self.robots[0].arms[0]]
++            self.ee_torque_bias = self.robots[0].ee_torque[self.robots[0].arms[0]]
+             
+         return reward, done, info
+ 
+@@ -598,9 +597,9 @@
+         Returns:
+             bool: True if contact is surpasses given threshold magnitude
+         """
+-        # return np.linalg.norm(self.robots[0].ee_force - self.ee_force_bias) > self.contact_threshold
++        # return np.linalg.norm(self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias) > self.contact_threshold
+ 
+-        return np.linalg.norm(self.robots[0].ee_force - self.ee_force_bias) > self.contact_threshold
++        return np.linalg.norm(self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias) > self.contact_threshold
+ 
+     
+     def get_state_vector(self, obs):
+--- a/robosuite_task_zoo/environments/manipulation/hammer_place.py	2026-08-26 19:12:25.994451932 +0000
++++ b/robosuite_task_zoo/environments/manipulation/hammer_place.py	2026-08-26 19:12:31.082431000 +0000
+@@ -77,7 +77,6 @@
+             robots=robots,
+             env_configuration=env_configuration,
+             controller_configs=controller_configs,
+-            mount_types="default",
+             gripper_types=gripper_types,
+             initialization_noise=initialization_noise,
+             use_camera_obs=use_camera_obs,
+@@ -370,7 +369,7 @@
+ 
+         @sensor(modality=modality)
+         def force_norm(obs_cache):
+-            return np.linalg.norm(self.robots[0].ee_force - self.ee_force_bias)
++            return np.linalg.norm(self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias)
+ 
+         sensors += [gripper_contact, force_norm]
+         names += [f"{pf}contact", f"{pf}eef_force_norm"]
+@@ -502,16 +501,16 @@
+     def _pre_action(self, action, policy_step=False):
+         super()._pre_action(action, policy_step=policy_step)
+ 
+-        self._history_force_torque.push(np.hstack((self.robots[0].ee_force - self.ee_force_bias, self.robots[0].ee_torque - self.ee_torque_bias)))
+-        self._recent_force_torque.append(np.hstack((self.robots[0].ee_force - self.ee_force_bias, self.robots[0].ee_torque - self.ee_torque_bias)))
++        self._history_force_torque.push(np.hstack((self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias, self.robots[0].ee_torque[self.robots[0].arms[0]] - self.ee_torque_bias)))
++        self._recent_force_torque.append(np.hstack((self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias, self.robots[0].ee_torque[self.robots[0].arms[0]] - self.ee_torque_bias)))
+         
+     def _post_action(self, action):
+         reward, done, info = super()._post_action(action)
+ 
+         # print("Cabinet joint: " , self.sim.data.qpos[self.cabinet_qpos_addrs])
+         if np.linalg.norm(self.ee_force_bias) == 0:
+-            self.ee_force_bias = self.robots[0].ee_force
+-            self.ee_torque_bias = self.robots[0].ee_torque
++            self.ee_force_bias = self.robots[0].ee_force[self.robots[0].arms[0]]
++            self.ee_torque_bias = self.robots[0].ee_torque[self.robots[0].arms[0]]
+             
+         return reward, done, info
+         
+@@ -525,7 +524,7 @@
+             bool: True if contact is surpasses given threshold magnitude
+         """
+ 
+-        return np.linalg.norm(self.robots[0].ee_force - self.ee_force_bias) > self.contact_threshold
++        return np.linalg.norm(self.robots[0].ee_force[self.robots[0].arms[0]] - self.ee_force_bias) > self.contact_threshold
+ 
+     def get_state_vector(self, obs):
+         return np.concatenate([obs["robot0_gripper_qpos"],
