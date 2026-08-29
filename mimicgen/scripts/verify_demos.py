@@ -21,8 +21,9 @@ import argparse, json, os
 import h5py
 import numpy as np
 import robosuite
-import mimicgen  # registers Square_D0
-from mimicgen.env_interfaces.robosuite import MG_Square
+import mimicgen  # registers Square_D0 and the other MimicGen tasks
+from mimicgen.env_interfaces.base import make_interface
+from mimicgen.utils import file_utils as MG_FileUtils
 from mimicgen.utils import grip_physics as GripPhysics
 from mimicgen.utils import run_meta as MG_RunMeta
 
@@ -59,7 +60,7 @@ def main():
     # Frame premise. datagen_info/target_pose is written in whichever frame datagen reasoned in,
     # so replaying it through an interface built under a different MG_TCP_ALIGN silently replays
     # a trajectory offset by the gripper's TCP offset. Set the env var to match the dataset
-    # before MG_Square is constructed (the interface caches its transform on first use).
+    # before the env interface is constructed (the interface caches its transform on first use).
     if meta is not None:
         tcp_enabled = bool((meta.get('tcp_align') or {}).get('enabled'))
         os.environ['MG_TCP_ALIGN'] = '1' if tcp_enabled else '0'
@@ -76,7 +77,11 @@ def main():
                          initialization_noise=None, hard_reset=False)
     env.reset()
     GripPhysics.apply(env, spec)
-    intf = MG_Square(env)
+    # resolve the env-interface class from the dataset itself, like generate_dataset.py does,
+    # instead of assuming NutAssemblySquare
+    env_interface_name, env_interface_type = MG_FileUtils.get_env_interface_info_from_dataset(
+        dataset_path=args.file, demo_keys=list(f['data'].keys()))
+    intf = make_interface(name=env_interface_name, interface_type=env_interface_type, env=env)
 
     def replay(d, perturb):
         env.reset()

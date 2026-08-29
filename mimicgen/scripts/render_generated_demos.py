@@ -52,13 +52,22 @@ def _make_env(dataset_path, cameras, height, width):
     return robosuite.make(env_meta["env_name"], **kwargs), env_meta
 
 
-def _reset_to(env, state, model_xml=None):
+def _reset_to(env, state, model_xml=None, ignore_model_file=False):
     """Load a flattened MuJoCo state (and optionally a fresh model xml) into @env."""
-    if model_xml is not None:
+    if model_xml is not None and not ignore_model_file:
         env.reset()
         xml = model_xml.decode() if isinstance(model_xml, bytes) else model_xml
-        env.reset_from_xml_string(xml)
-        env.sim.reset()
+        try:
+            env.reset_from_xml_string(xml)
+            env.sim.reset()
+        except Exception as exc:
+            # CPGen / old robosuite files commonly contain a frozen XML with asset paths
+            # that no longer exist (for example mounts/ -> bases/ in robosuite 1.5).
+            # The state vector is still valid, and the environment constructed from env_args
+            # has the same task model, so fall back to that model instead of aborting the
+            # complete render.
+            print("[render] ignoring incompatible model_file: {}".format(exc))
+            env.reset()
     env.sim.set_state_from_flattened(np.asarray(state))
     env.sim.forward()
 
@@ -84,7 +93,7 @@ def _annotate(frame, lines):
 
 
 def render_dataset(dataset_path, output_dir, cameras, height, width, n=None, fps=20,
-                   skip=1, label=None, overview=True):
+                   skip=1, label=None, overview=True, ignore_model_file=False):
     os.makedirs(output_dir, exist_ok=True)
     env, env_meta = _make_env(dataset_path, cameras, height, width)
     robot = env_meta["env_kwargs"]["robots"][0]
@@ -109,7 +118,7 @@ def render_dataset(dataset_path, output_dir, cameras, height, width, n=None, fps
         out_path = os.path.join(output_dir, "{}.mp4".format(demo_key))
         writer = imageio.get_writer(out_path, fps=fps, macro_block_size=1)
 
-        _reset_to(env, states[0], model_xml=model_xml)
+        _reset_to(env, states[0], model_xml=model_xml, ignore_model_file=ignore_model_file)
         for t in range(0, len(states), skip):
             _reset_to(env, states[t])
             tiles = [_render(env, c, height, width) for c in cameras]
@@ -146,9 +155,12 @@ def main():
     p.add_argument("--skip", type=int, default=1, help="render every Nth state")
     p.add_argument("--label", default=None)
     p.add_argument("--no-overview", action="store_true", help="skip the concatenated overview.mp4")
+    p.add_argument("--ignore-model-file", action="store_true",
+                   help="ignore per-demo frozen model_file XML (useful for old CPGen data)")
     a = p.parse_args()
     render_dataset(a.dataset, a.output_dir, a.cameras, a.height, a.width, n=a.n, fps=a.fps,
-                   skip=a.skip, label=a.label, overview=not a.no_overview)
+                   skip=a.skip, label=a.label, overview=not a.no_overview,
+                   ignore_model_file=a.ignore_model_file)
 
 
 if __name__ == "__main__":

@@ -102,6 +102,7 @@ def prepare_src_dataset(
     filter_key=None,
     n=None,
     output_path=None,
+    absolute_actions=False,
 ):
     """
     Adds DatagenInfo object instance for each timestep in each source demonstration trajectory 
@@ -129,6 +130,12 @@ def prepare_src_dataset(
     if output_path is not None:
         shutil.copy(dataset_path, output_path)
         dataset_path = output_path
+
+    # CPGen D1 stores absolute WHOLE_BODY_IK poses. Scope this mode to source-info extraction;
+    # the normal MimicGen generator still emits relative actions after this process exits.
+    old_abs_action = os.environ.get("MG_ABS_ACTION")
+    if absolute_actions:
+        os.environ["MG_ABS_ACTION"] = "1"
 
     # create environment that was to collect source demonstrations
     env_meta = FileUtils.get_env_metadata_from_dataset(dataset_path=dataset_path)
@@ -180,7 +187,12 @@ def prepare_src_dataset(
         states = ep_grp["states"][()]
         initial_state = dict(states=states[0])
         if is_robosuite_env:
-            initial_state["model"] = ep_grp.attrs["model_file"]
+            # CPGen's frozen XML points at the original cpgen_envs checkout (for example
+            # ``/path/to/cpgen-envs/.../burnerplate.stl``), which is unavailable here. The
+            # environment was already constructed from env_args above and has the same model;
+            # reloading the stale XML would fail before datagen_info can be extracted.
+            # Keep only the state vector and let the processing environment's model handle it.
+            pass
 
         # extract datagen info
         actions = ep_grp["actions"][()]
@@ -209,7 +221,13 @@ def prepare_src_dataset(
         ep_grp["datagen_info"].attrs["env_interface_type"] = env_interface_type
 
     print("Modified {} trajectories to include datagen info.".format(len(demos)))
+    f["data"].attrs["datagen_info_action_mode"] = "absolute" if absolute_actions else "delta"
     f.close()
+    if absolute_actions:
+        if old_abs_action is None:
+            os.environ.pop("MG_ABS_ACTION", None)
+        else:
+            os.environ["MG_ABS_ACTION"] = old_abs_action
 
 
 if __name__ == "__main__":
@@ -250,6 +268,11 @@ if __name__ == "__main__":
         default=None,
         help="(optional) path to output hdf5 dataset, instead of modifying existing dataset in-place",
     )
+    parser.add_argument(
+        "--absolute-actions",
+        action="store_true",
+        help="interpret source arm actions as absolute poses (CPGen D1 WHOLE_BODY_IK)",
+    )
 
     args = parser.parse_args()
     prepare_src_dataset(
@@ -259,4 +282,5 @@ if __name__ == "__main__":
         filter_key=args.filter_key,
         n=args.n,
         output_path=args.output,
+        absolute_actions=args.absolute_actions,
     )

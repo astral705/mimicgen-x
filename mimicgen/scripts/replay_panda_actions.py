@@ -259,6 +259,26 @@ def source_object_poses(source_sim, states):
             for name, adr in joints.items()}
 
 
+def trackable_objects(env):
+    """Map every non-robot free-jointed object in the scene to its contact geoms, for grasp/lift
+    diagnostics. Generic across tasks (unlike `env.nuts`, which only exists for NutAssembly):
+    a free joint named e.g. "piece_1_joint0" belongs to the MujocoObject whose `.name` is
+    "piece_1" (robosuite's `naming_prefix` is always `"{}_".format(self.name)`), and every
+    placed object -- regardless of task -- is discoverable generically via `env.model.mujoco_objects`.
+
+    Tasks with more than one grasped object (e.g. StackThree's cubeA/cubeC, ThreePieceAssembly's
+    piece_1/piece_2, Kitchen's pot/bread) all have multiple free joints in the scene, so diagnostics
+    are tracked per object rather than picking a single "main" one.
+    """
+    objects_by_name = {obj.name: obj for obj in env.model.mujoco_objects}
+    out = {}
+    for joint_name in object_free_joints(env.sim):
+        obj_name = joint_name.split("_joint")[0]
+        obj = objects_by_name.get(obj_name)
+        out[joint_name] = obj.contact_geoms if obj is not None else None
+    return out
+
+
 # ---------------------------------------------------------------------------------------
 # replay
 # ---------------------------------------------------------------------------------------
@@ -308,7 +328,7 @@ def warmup_to_pose(env, first_action, num_interp, num_hold, open_gripper=True):
     return pos_err, ori_err
 
 
-def replay_demo(env, actions, obj_poses, main_joint, object_geoms, warmup_interp=0,
+def replay_demo(env, actions, obj_poses, object_geoms_map, warmup_interp=0,
                 warmup_hold=0, hold_steps=0, video_writer=None, camera="agentview"):
     env.reset()
     sim = env.sim
@@ -320,39 +340,46 @@ def replay_demo(env, actions, obj_poses, main_joint, object_geoms, warmup_interp
     align_pos_err, align_ori_err = warmup_to_pose(env, actions[0], warmup_interp, warmup_hold)
 
     eef_err = []
-    nut_z0 = float(sim.data.get_joint_qpos(main_joint)[2])
-    nut_z_max = nut_z0
-    grasp_steps = 0
-    grasp_depth = None
+    # per-object diagnostics (lift/grasp/depth), keyed by joint name: tasks like StackThree,
+    # ThreePieceAssembly and Kitchen have more than one grasped object, so a single "main object"
+    # can't represent the whole episode (see trackable_objects()).
+    z0 = {name: float(sim.data.get_joint_qpos(name)[2]) for name in object_geoms_map}
+    z_max = dict(z0)
+    grasp_steps = {name: 0 for name in object_geoms_map}
+    grasp_depth = {name: None for name in object_geoms_map}
     gripper = env.robots[0].gripper["right"]
 
     for t in range(len(actions)):
         env.step(actions[t])
         pos, rot = _eef_pose(env)
         eef_err.append(float(np.linalg.norm(pos - actions[t, :3])))
-        nut_z_max = max(nut_z_max, float(sim.data.get_joint_qpos(main_joint)[2]))
-        if env._check_grasp(gripper=gripper, object_geoms=object_geoms):
-            grasp_steps += 1
-            if grasp_depth is None:
-                # where the object actually ends up inside the jaw, along the approach axis,
-                # measured from the grip_site. This is the quantity fingertip (TCP) alignment
-                # exists to equalise across grippers: subtract the gripper's own site->fingertip
-                # reach (measure_gripper_geometry's pad_far) to get depth behind the fingertip.
-                obj_pos = np.asarray(sim.data.get_joint_qpos(main_joint)[:3], dtype=np.float64)
-                grasp_depth = float((obj_pos - pos).dot(rot[:, 2]))
+        for name, geoms in object_geoms_map.items():
+            z_max[name] = max(z_max[name], float(sim.data.get_joint_qpos(name)[2]))
+            if geoms is None:
+                continue
+            if env._check_grasp(gripper=gripper, object_geoms=geoms):
+                grasp_steps[name] += 1
+                if grasp_depth[name] is None:
+                    # where the object actually ends up inside the jaw, along the approach axis,
+                    # measured from the grip_site. This is the quantity fingertip (TCP) alignment
+                    # exists to equalise across grippers: subtract the gripper's own site->fingertip
+                    # reach (measure_gripper_geometry's pad_far) to get depth behind the fingertip.
+                    obj_pos = np.asarray(sim.data.get_joint_qpos(name)[:3], dtype=np.float64)
+                    grasp_depth[name] = float((obj_pos - pos).dot(rot[:, 2]))
         if video_writer is not None:
             video_writer.append_data(sim.render(height=256, width=256, camera_name=camera)[::-1])
 
     for _ in range(hold_steps):
         env.step(actions[-1])
 
+    lift = {name: float(z_max[name] - z0[name]) for name in object_geoms_map}
     return dict(
         success=bool(env._check_success()),
         align_pos_err=align_pos_err,
         align_ori_err=align_ori_err,
         mean_track_err=float(np.mean(eef_err)),
         max_track_err=float(np.max(eef_err)),
-        lift=float(nut_z_max - nut_z0),
+        lift=lift,
         grasp_steps=grasp_steps,
         grasp_depth=grasp_depth,
     )
@@ -421,11 +448,9 @@ def main():
     # one whose site the recorded poses refer to
     source_gripper = type(src_gripper_cls).__name__
     target_gripper = type(env.robots[0].gripper["right"]).__name__
-    # the task object whose pose defines lift/grasp diagnostics
-    main_obj = getattr(env, "obj_to_use", None) or sorted(object_free_joints(env.sim))[0].split("_joint")[0]
-    main_joint = main_obj + "_joint0"
-    object_geoms = [o for o in env.nuts if o.name == main_obj][0].contact_geoms \
-        if hasattr(env, "nuts") else None
+    # every non-robot free-jointed object in the scene, mapped to its contact geoms (may be more
+    # than one for tasks like StackThree/ThreePieceAssembly/Kitchen -- see trackable_objects())
+    object_geoms_map = trackable_objects(env)
     phys = apply_gripper_physics(env.sim, args.grip_kp, args.force_scale, args.friction_scale,
                                  args.torsion_scale, args.condim, args.mass_scale)
     if args.open_cap is not None:
@@ -455,35 +480,47 @@ def main():
             print("[TCP] source={} target={} shift={:+.5f}m along the tool axis".format(
                 source_gripper, target_gripper, tcp_shift), flush=True)
         r = replay_demo(env, actions, obj_poses_per_demo[i],
-                        main_joint, object_geoms,
+                        object_geoms_map,
                         warmup_interp=args.warmup_interp, warmup_hold=args.warmup_hold,
                         hold_steps=args.hold_steps,
                         video_writer=writer if (writer is not None and i < args.video_n) else None)
         r["demo"] = key
         results.append(r)
-        print("REPLAY {} {} align={:.4f}m/{:.1f}deg lift={:.3f} track_err={:.4f} grasp={} "
-              "depth={}".format(
+        lift_s = " ".join("{}={:.3f}".format(n, v) for n, v in r["lift"].items())
+        grasp_s = " ".join("{}={}".format(n, s) for n, s in r["grasp_steps"].items())
+        depth_s = " ".join("{}={}".format(n, "n/a" if d is None else "{:+.4f}".format(d))
+                           for n, d in r["grasp_depth"].items())
+        print("REPLAY {} {} align={:.4f}m/{:.1f}deg track_err={:.4f} lift[{}] grasp[{}] "
+              "depth[{}]".format(
                   key, "PASS" if r["success"] else "FAIL", r["align_pos_err"], r["align_ori_err"],
-                  r["lift"], r["mean_track_err"], r["grasp_steps"],
-                  "n/a" if r["grasp_depth"] is None else "{:+.4f}".format(r["grasp_depth"])),
+                  r["mean_track_err"], lift_s, grasp_s, depth_s),
               flush=True)
 
     if writer is not None:
         writer.close()
     n_succ = sum(r["success"] for r in results)
+
+    def _per_object_mean(field):
+        """Mean of a per-object diagnostic (lift/grasp_steps/grasp_depth) across demos, keyed by
+        object joint name. None for an object on demos where it was never observed/grasped."""
+        names = set().union(*(r[field].keys() for r in results)) if results else set()
+        out = {}
+        for name in names:
+            vals = [r[field][name] for r in results if r[field].get(name) is not None]
+            out[name] = float(np.mean(vals)) if vals else None
+        return out
+
     summary = dict(
         config=cfg,
         n=len(results),
         n_success=n_succ,
         success_rate=n_succ / max(len(results), 1),
-        mean_lift=float(np.mean([r["lift"] for r in results])),
+        mean_lift=_per_object_mean("lift"),
         mean_align_pos_err=float(np.mean([r["align_pos_err"] for r in results])),
         mean_align_ori_err=float(np.mean([r["align_ori_err"] for r in results])),
         mean_track_err=float(np.mean([r["mean_track_err"] for r in results])),
-        mean_grasp_steps=float(np.mean([r["grasp_steps"] for r in results])),
-        mean_grasp_depth=(float(np.mean([r["grasp_depth"] for r in results
-                                         if r["grasp_depth"] is not None]))
-                          if any(r["grasp_depth"] is not None for r in results) else None),
+        mean_grasp_steps=_per_object_mean("grasp_steps"),
+        mean_grasp_depth=_per_object_mean("grasp_depth"),
         seconds=time.time() - t0,
     )
     print("SUMMARY " + json.dumps(summary), flush=True)

@@ -48,7 +48,8 @@ def _robosuite_env(env):
     return current
 
 
-def render_dataset(input_path, output_path, config, limit=None, require_tcp=False):
+def render_dataset(input_path, output_path, config, limit=None, require_tcp=False,
+                   ignore_model_file=False):
     require_robosuite_1_5_2()
     input_path, output_path = Path(input_path), Path(output_path)
     with h5py.File(input_path, "r") as source, h5py.File(output_path, "w") as destination:
@@ -66,9 +67,15 @@ def render_dataset(input_path, output_path, config, limit=None, require_tcp=Fals
             source_episode = source["data"][name]
             model = source_episode.attrs.get("model_file")
             initial_state = {"states": source_episode["states"][0]}
-            if model:
+            if model and not ignore_model_file:
                 initial_state["model"] = model
-            env.reset_to(initial_state)
+            try:
+                env.reset_to(initial_state)
+            except Exception as exc:
+                if not model or ignore_model_file:
+                    raise
+                print(f"[render_dataset_views] ignoring incompatible model_file: {exc}")
+                env.reset_to({"states": source_episode["states"][0]})
             view_env = MultiViewEnv(env, config)
             if episode_index:
                 view_env.resample(config.seed + episode_index)
@@ -120,6 +127,8 @@ def main():
     parser.add_argument("--width", type=int, default=256)
     parser.add_argument("--n", type=int)
     parser.add_argument("--require-tcp", action="store_true")
+    parser.add_argument("--ignore-model-file", action="store_true",
+                        help="ignore per-demo frozen model_file XML (useful for old CPGen data)")
     args = parser.parse_args()
     render_dataset(
         args.dataset,
@@ -127,6 +136,7 @@ def main():
         MultiViewConfig(args.num_third_views, args.multi_view_preset, args.seed, args.width, args.height),
         args.n,
         args.require_tcp,
+        args.ignore_model_file,
     )
 
 
